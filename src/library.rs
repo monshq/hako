@@ -1,4 +1,4 @@
-//! Reading wingame's game configs and art. Nothing here writes to either.
+//! Reading wingame's game configs and art. Nothing here writes to either (`curate` does).
 
 use std::ffi::OsString;
 use std::io;
@@ -33,7 +33,7 @@ impl Paths {
 }
 
 /// `$var`, or `~/fallback` when it's unset or empty (bash's `${var:-fallback}`).
-fn xdg(var: &str, home: &Path, fallback: &str) -> PathBuf {
+pub(crate) fn xdg(var: &str, home: &Path, fallback: &str) -> PathBuf {
     match std::env::var_os(var) {
         Some(dir) if !dir.is_empty() => dir.into(),
         _ => home.join(fallback),
@@ -51,6 +51,8 @@ pub struct Game {
     pub gpu: String,
     pub args: Vec<String>,
     pub categories: Vec<String>,
+    /// `COVER=`: the picture wingame is told to make the art from, or empty.
+    pub custom_cover: String,
     /// The portrait cover `wingame sync` made, if there is one.
     pub cover: Option<Cover>,
 }
@@ -93,9 +95,9 @@ for __f in "$1"/*.conf; do
     __err=$(
         exec 2>&1 >/dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' ARGS=() CATEGORIES=()
         source "$__f" 3>&-
-        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" \
+        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" \
             "${#ARGS[@]}" "${ARGS[@]}" "${#CATEGORIES[@]}" "${CATEGORIES[@]}" >&3
     )
     __status=$?
@@ -147,6 +149,7 @@ fn parse(out: &[u8]) -> Option<Library> {
                     appid: fields.next()?,
                     proton: fields.next()?,
                     gpu: fields.next()?,
+                    custom_cover: fields.next()?,
                     args: array(&mut fields)?,
                     categories: array(&mut fields)?.into_iter().filter(|c| !c.is_empty()).collect(),
                     cover: None,

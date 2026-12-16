@@ -20,6 +20,7 @@ use backend::{Backend, Event};
 
 /// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
 const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
+const _: () = assert!(view::CELL_MAX * 2.0 <= crate::curate::MIN_COVER_WIDTH as f32);
 
 pub struct State {
     backend: Option<Backend>,

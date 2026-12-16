@@ -1,0 +1,185 @@
+//! The commands beside the window: `gameui llm`, `games` and `set`.
+
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+use crate::curate::{self, Change, Curator, MIN_COVER_WIDTH};
+use crate::filter::Category;
+use crate::library::{self, Game, Library};
+
+const HELP: &str = "\
+gameui                      open the library
+gameui llm [games]          print instructions and game data for an LLM to fix titles and covers
+gameui games [games]        print only the game data, as JSON
+gameui set <slug> [--name <title>] [--cover <image>] [--force]
+                            change a game's title or cover (--force: even a small or wide image)
+
+[games] is which games to include: slugs, --category <name>, or --all.
+Without it, only those without a category (“General”).
+
+To let Claude Code do it:   claude \"$(gameui llm)\"
+";
+
+/// Runs the command in `args` (without the program's name). `None` means there's none, and the
+/// window should open; arguments for Rune's own tooling start with a dash and end up there too.
+pub fn run(args: &[String]) -> Option<Result<(), String>> {
+    let (command, rest) = args.split_first()?;
+    let result = match command.as_str() {
+        "llm" => selected(rest).and_then(|games| print(&instructions(&games))),
+        "games" => selected(rest).and_then(|games| print(&json(&games))),
+        "set" => set(rest),
+        "help" | "--help" | "-h" => print(HELP),
+        flag if flag.starts_with('-') => return None,
+        other => Err(format!("unknown command “{other}”\n\n{HELP}")),
+    };
+    Some(result)
+}
+
+fn print(text: &str) -> Result<(), String> {
+    match io::stdout().write_all(text.as_bytes()) {
+        // As when piped into `head`.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
+fn selected(args: &[String]) -> Result<Vec<Game>, String> {
+    let paths = library::Paths::from_env();
+    let library = library::load(&paths).map_err(|e| format!("{}: {e}", paths.configs.display()))?;
+    for broken in &library.broken {
+        eprintln!("gameui: left out {}.conf, which can't be read: {}", broken.slug, broken.error);
+    }
+    select(library, args)
+}
+
+fn select(library: Library, args: &[String]) -> Result<Vec<Game>, String> {
+    let (mut slugs, mut categories) = (Vec::new(), Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--all" => categories.push(Category::All),
+            "--category" => {
+                let name = args.next().ok_or("--category needs a name")?;
+                let known = crate::filter::categories(&library.games);
+                let found = known.into_iter().find(|c| c.label().to_lowercase() == name.to_lowercase());
+                categories.push(found.ok_or_else(|| format!("no games are in the category “{name}”"))?);
+            }
+            flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n\n{HELP}")),
+            slug if library.get(slug).is_none() => return Err(format!("no game has the slug “{slug}”")),
+            slug => slugs.push(slug),
+        }
+    }
+    if slugs.is_empty() && categories.is_empty() {
+        categories.push(Category::General);
+    }
+    let wanted = |g: &Game| slugs.contains(&g.slug.as_str()) || categories.iter().any(|c| c.contains(g));
+    Ok(library.games.into_iter().filter(wanted).collect())
+}
+
+/// One game per line: compact, and still easy to read and to grep.
+fn json(games: &[Game]) -> String {
+    let lines: Vec<String> = games.iter().map(|g| curate::describe(g).to_string()).collect();
+    format!("[\n{}\n]\n", lines.join(",\n"))
+}
+
+fn instructions(games: &[Game]) -> String {
+    let program = std::env::current_exe().map_or_else(|_| "gameui".into(), |p| p.display().to_string());
+    let guide = include_str!("llm.md")
+        .replace("'{{gameui}}'", &shell_quote(&program))
+        .replace("{{gameui}}", &program)
+        .replace("{{min_width}}", &MIN_COVER_WIDTH.to_string());
+    format!("{guide}\n```json\n{}```\n", json(games))
+}
+
+/// Bare when it needs no quotes, else in single ones.
+fn shell_quote(word: &str) -> String {
+    if word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+fn set(args: &[String]) -> Result<(), String> {
+    let (slug, change) = parse_set(args)?;
+    Curator::from_env().apply(&slug, &change).map_err(|e| e.to_string())?;
+    print(&format!("{slug}: done\n"))
+}
+
+fn parse_set(args: &[String]) -> Result<(String, Change), String> {
+    let (mut slug, mut change) = (None, Change::default());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--name" => change.name = Some(value()?),
+            "--cover" => change.cover = Some(PathBuf::from(value()?)),
+            "--force" => change.force = true,
+            flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n\n{HELP}")),
+            _ if slug.is_some() => return Err(format!("what is “{arg}”? Quote titles with spaces.")),
+            _ => slug = Some(arg.clone()),
+        }
+    }
+    let slug = slug.ok_or_else(|| format!("which game?\n\n{HELP}"))?;
+    if change.name.is_none() && change.cover.is_none() {
+        return Err("nothing to change: give --name, --cover, or both".into());
+    }
+    Ok((slug, change))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &[&str]) -> Vec<String> {
+        line.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn picked(line: &[&str]) -> Result<Vec<String>, String> {
+        let game = |slug: &str, categories: &[&str]| Game {
+            slug: slug.into(),
+            name: slug.into(),
+            categories: args(categories),
+            ..Game::default()
+        };
+        let games = vec![game("moss", &[]), game("night", &["Horror"]), game("iron", &["Puzzle"])];
+        let library = Library { games, broken: Vec::new() };
+        select(library, &args(line)).map(|games| games.into_iter().map(|g| g.slug).collect())
+    }
+
+    #[test]
+    fn other_categories_are_handed_over_only_when_asked_for() {
+        assert_eq!(picked(&[]).unwrap(), ["moss"]);
+        assert_eq!(picked(&["--category", "puzzle"]).unwrap(), ["iron"]);
+        assert_eq!(picked(&["--all"]).unwrap().len(), 3);
+        assert_eq!(picked(&["night"]).unwrap(), ["night"], "named, so asked for");
+        assert!(picked(&["nope"]).is_err() && picked(&["--category", "nope"]).is_err() && picked(&["--bogus"]).is_err());
+    }
+
+    #[test]
+    fn the_instructions_are_complete() {
+        let game = Game { slug: "moss".into(), name: "Moss \"1\"".into(), ..Game::default() };
+        let text = instructions(&[game]);
+        assert!(!text.contains("{{"), "every placeholder is filled in");
+        let data = text.split("```json\n").nth(1).unwrap().trim_end().trim_end_matches("```");
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(data[0]["name"], "Moss \"1\"");
+        assert_eq!(data[0]["cover"]["problem"], "missing");
+    }
+
+    #[test]
+    fn set_needs_one_game_and_something_to_change() {
+        let (slug, change) = parse_set(&args(&["moss", "--name", "Moss 2", "--cover", "/tmp/a b.jpg"])).unwrap();
+        assert_eq!((slug.as_str(), change.name.as_deref()), ("moss", Some("Moss 2")));
+        assert_eq!(change.cover, Some("/tmp/a b.jpg".into()));
+        for bad in [&["moss"][..], &["--name", "x"], &["moss", "--name"], &["moss", "2", "--name", "x"], &["moss", "-x"]] {
+            assert!(parse_set(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_commands_keep_the_window_closed() {
+        assert!(run(&[]).is_none() && run(&args(&["--snap", "x.png"])).is_none());
+        assert!(run(&args(&["bogus"])).unwrap().is_err());
+        assert_eq!(shell_quote("/a/my apps/it's"), r"'/a/my apps/it'\''s'");
+    }
+}
