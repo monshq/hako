@@ -28,7 +28,8 @@ impl Starts {
     pub fn expected(&self, slug: &str) -> Option<f64> {
         let mut took = self.read().remove(slug)?;
         took.sort_by(f64::total_cmp);
-        took.get(took.len() / 2).copied().filter(|&seconds| seconds > 0.0)
+        // Of two in the middle the faster one: the very first start is often the slow one.
+        took.get(took.len().saturating_sub(1) / 2).copied().filter(|&seconds| seconds > 0.0)
     }
 
     pub fn record(&self, slug: &str, seconds: f64) -> io::Result<()> {
@@ -86,10 +87,13 @@ mod tests {
         assert_eq!(starts.expected("moss"), None);
         starts.record("moss", 20.0).unwrap();
         assert_eq!(starts.expected("moss"), Some(20.0));
-        for seconds in [90.0, 21.04, 19.0] {
+        for seconds in [90.0, 21.04, 22.0] {
             starts.record("moss", seconds).unwrap();
         }
         assert_eq!(starts.expected("moss"), Some(21.0), "one slow start doesn't count for much");
+        starts.record("slow at first", 90.0).unwrap();
+        starts.record("slow at first", 20.0).unwrap();
+        assert_eq!(starts.expected("slow at first"), Some(20.0));
         for _ in 0..KEPT {
             starts.record("moss", 5.0).unwrap();
         }
