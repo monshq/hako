@@ -22,7 +22,7 @@ const TOO_QUICK: Duration = Duration::from_secs(5);
 /// SIGINT, SIGKILL and SIGTERM: someone stopped the game on purpose.
 const STOP_SIGNALS: [i32; 3] = [2, 9, 15];
 
-/// The same as exit codes, which is how `gameui run` passes them on.
+/// The same as exit codes, which is how `hako run` passes them on.
 fn stopped(code: i32) -> bool {
     STOP_SIGNALS.iter().any(|s| code == 128 + s)
 }
@@ -42,7 +42,7 @@ impl Runner {
 
     pub fn from_env(paths: Paths) -> Runner {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        Runner::new(crate::library::run_command(), paths, runtime.join("gameui"))
+        Runner::new(crate::library::run_command(), paths, runtime.join("hako"))
     }
 
     /// Starts `<command> run <slug>` in its own session, so neither closing this app nor Ctrl+C in
@@ -101,7 +101,7 @@ fn tail(path: &Path) -> io::Result<String> {
     })
 }
 
-/// A started `gameui run`, which lives as long as its game.
+/// A started `hako run`, which lives as long as its game.
 #[derive(Debug)]
 pub struct Launch {
     child: Child,

@@ -1,6 +1,6 @@
 //! How long and when each game was played.
 //!
-//! `gameui run` records a session when its game ends. While the game runs it keeps a small file up
+//! `hako run` records a session when its game ends. While the game runs it keeps a small file up
 //! to date, so a crash or a power cut costs half a minute at most. Hours from Lutris are kept
 //! apart, so importing again replaces them instead of adding them twice.
 

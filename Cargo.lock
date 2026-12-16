@@ -650,22 +650,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gameui"
-version = "0.1.0"
-dependencies = [
- "image",
- "imagesize",
- "rune",
- "rune-fx",
- "rune-kit",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "ureq",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -749,6 +733,22 @@ dependencies = [
  "presser",
  "thiserror",
  "windows",
+]
+
+[[package]]
+name = "hako"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "imagesize",
+ "rune",
+ "rune-fx",
+ "rune-kit",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

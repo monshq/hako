@@ -329,7 +329,7 @@ impl Launcher {
         let folder = home.join(".local/opt/cheatengine");
         let program = folder.join("cheatengine-x86_64");
         let sh = |script: &str| {
-            let status = Command::new("bash").args(["-euo", "pipefail", "-c", script, "gameui"]).arg(&folder).arg(SOURCE).status();
+            let status = Command::new("bash").args(["-euo", "pipefail", "-c", script, "hako"]).arg(&folder).arg(SOURCE).status();
             status.is_ok_and(|s| s.success())
         };
         if !program.is_file() {
@@ -341,7 +341,7 @@ impl Launcher {
             }
         }
         // It runs autorun/*.lua when it starts; this one opens the process it's told.
-        const ATTACH: &str = "-- Written by gameui: attach to the game it was started for.\n\
+        const ATTACH: &str = "-- Written by hako: attach to the game it was started for.\n\
             local pid = tonumber(os.getenv('WINGAME_CE_PID') or '')\n\
             if pid then\n  local t = createTimer(nil)\n  t.Interval = 500\n\
             \x20 t.OnTimer = function(timer) timer.destroy(); openProcess(pid) end\nend\n";

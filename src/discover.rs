@@ -100,8 +100,8 @@ fn codex_permissions() -> [String; 2] {
     let itself = program.map(|p| package(&p).unwrap_or(p));
     let own = itself.map(|p| format!(",{}=\"read\"", json!(p))).unwrap_or_default();
     [
-        "default_permissions=\"gameui\"".to_owned(),
-        format!("permissions.gameui.filesystem={{\":minimal\"=\"read\",\":workspace_roots\"={{\".\"=\"read\"}}{own}}}"),
+        "default_permissions=\"hako\"".to_owned(),
+        format!("permissions.hako.filesystem={{\":minimal\"=\"read\",\":workspace_roots\"={{\".\"=\"read\"}}{own}}}"),
     ]
 }
 

@@ -1,4 +1,4 @@
-//! What the user chose in the settings, kept in `~/.config/gameui/settings.json`.
+//! What the user chose in the settings, kept in `~/.config/hako/settings.json`.
 
 use std::fs;
 use std::io;
@@ -87,8 +87,8 @@ impl Dirs {
         let home = std::env::home_dir().unwrap_or_default();
         Dirs {
             paths: Paths::from_env(),
-            data: xdg("XDG_DATA_HOME", &home, ".local/share").join("gameui"),
-            config: xdg("XDG_CONFIG_HOME", &home, ".config").join("gameui"),
+            data: xdg("XDG_DATA_HOME", &home, ".local/share").join("hako"),
+            config: xdg("XDG_CONFIG_HOME", &home, ".config").join("hako"),
         }
     }
 
@@ -106,7 +106,7 @@ impl Dirs {
 
 /// Replaces a file in one step, keeping its permissions, so a crash can't leave half of it.
 pub fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temporary = file.with_extension("gameui-tmp");
+    let temporary = file.with_extension("hako-tmp");
     fs::write(&temporary, bytes)?;
     if let Ok(meta) = fs::metadata(file) {
         fs::set_permissions(&temporary, meta.permissions())?;

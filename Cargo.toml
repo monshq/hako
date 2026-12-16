@@ -1,5 +1,5 @@
 [package]
-name = "gameui"
+name = "hako"
 version = "0.1.0"
 edition = "2024"
 description = "A launcher and library for Windows games on Linux, and for native ones"

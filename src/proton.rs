@@ -57,7 +57,7 @@ impl Launcher {
     pub fn install_proton(&self, release: &Release, step: &mut dyn FnMut(Step)) -> Result<(), String> {
         fs::create_dir_all(&self.protons).map_err(|e| e.to_string())?;
         // Beside its destination, so the finished folder only needs a new name.
-        let work = self.protons.join(format!(".gameui-{}", std::process::id()));
+        let work = self.protons.join(format!(".hako-{}", std::process::id()));
         let result = self.unpack(release, &work, step);
         fs::remove_dir_all(&work).ok();
         result

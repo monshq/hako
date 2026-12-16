@@ -15,39 +15,39 @@ use crate::proton;
 use crate::settings::{Dirs, GameFolder};
 
 const HELP: &str = "\
-gameui                        open the library
-gameui run <slug> [args...]   start a game and wait for it
-gameui stop <slug>            end a running game
-gameui list                   show every game, with its playtime
-gameui log <slug>             show the last run's log
-gameui open <slug>            open the game's folder
-gameui edit <slug>            open the game's config in $EDITOR
-gameui cfg <slug>             winecfg in the game's prefix
-gameui tricks <slug> <verb>...        winetricks in the game's prefix
-gameui exec <slug> <exe> [args...]    run another .exe in the game's prefix
-gameui ce <slug>              open Cheat Engine, attached to the game
-gameui add <folder> [--exe <path>] [--name <title>] [--category <name>]   register the game in a folder,
-                              or each one if there are several
-gameui scan [--plain] [<folder>]      register every new game in a folder (or in those from the settings),
-                              checked by the LLM from the settings unless it's --plain
-gameui install <setup.exe> <parent folder> [<title>]    run a GOG installer, then register the game
-gameui cover <slug>...        make covers again (--missing: for every game without one)
-gameui proton                 install the newest GE-Proton, if there's a newer one
-gameui import-lutris          take over the playtime Lutris has counted (again and again if you like)
+hako                        open the library
+hako run <slug> [args...]   start a game and wait for it
+hako stop <slug>            end a running game
+hako list                   show every game, with its playtime
+hako log <slug>             show the last run's log
+hako open <slug>            open the game's folder
+hako edit <slug>            open the game's config in $EDITOR
+hako cfg <slug>             winecfg in the game's prefix
+hako tricks <slug> <verb>...        winetricks in the game's prefix
+hako exec <slug> <exe> [args...]    run another .exe in the game's prefix
+hako ce <slug>              open Cheat Engine, attached to the game
+hako add <folder> [--exe <path>] [--name <title>] [--category <name>]   register the game in a folder,
+                            or each one if there are several
+hako scan [--plain] [<folder>]      register every new game in a folder (or in those from the settings),
+                            checked by the LLM from the settings unless it's --plain
+hako install <setup.exe> <parent folder> [<title>]    run a GOG installer, then register the game
+hako cover <slug>...        make covers again (--missing: for every game without one)
+hako proton                 install the newest GE-Proton, if there's a newer one
+hako import-lutris          take over the playtime Lutris has counted (again and again if you like)
 
-gameui llm                    print instructions for an LLM to fix titles and covers
-gameui games [games]          print game data as JSON, which the LLM asks for itself
-gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
-                  [--appid <id>] [--saves <folder>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
-                              change a game's settings (--category General: none;
-                              --saves: as in %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game;
-                              --force: take even a small or wide cover)
+hako llm                    print instructions for an LLM to fix titles and covers
+hako games [games]          print game data as JSON, which the LLM asks for itself
+hako set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
+                [--appid <id>] [--saves <folder>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
+                            change a game's settings (--category General: none;
+                            --saves: as in %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game;
+                            --force: take even a small or wide cover)
 
 [games] is which games to include: slugs, --category <name>, or --all.
 Without it, only those without a category (“General”).
 
-To let Claude Code do it:     claude \"$(gameui llm)\"
-With a wish of your own:      claude \"$(gameui llm) Only the category Puzzle.\"
+To let Claude Code do it:     claude \"$(hako llm)\"
+With a wish of your own:      claude \"$(hako llm) Only the category Puzzle.\"
 ";
 
 /// Runs the command in `args` (without the program's name) and returns its exit code. `None` means
@@ -79,7 +79,7 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         ("proton", []) => done(proton()),
         ("import-lutris", []) => done(import_lutris()),
         ("llm", []) => done(print(&instructions())),
-        ("llm", _) => Err("llm takes nothing after it: the LLM gets the games itself, with “gameui games”".into()),
+        ("llm", _) => Err("llm takes nothing after it: the LLM gets the games itself, with “hako games”".into()),
         ("games", rest) => done(selected(rest).and_then(|games| print(&json(&games)))),
         ("set", rest) => done(set(rest)),
         ("help" | "--help" | "-h", _) => done(print(HELP)),
@@ -175,10 +175,10 @@ fn scan(args: &[String]) -> Result<(), String> {
     }
     for folder in folders {
         let (mut games, problems) = launcher.scan(&folder)?;
-        problems.iter().for_each(|p| eprintln!("gameui: {p}"));
+        problems.iter().for_each(|p| eprintln!("hako: {p}"));
         if let Some(llm) = launcher.settings.llm.as_ref().filter(|_| plain.is_empty() && !games.is_empty()) {
             eprintln!("Asking {} about {} new games…", llm.label(), games.len());
-            launcher.consult(&folder.path, &mut games).unwrap_or_else(|e| eprintln!("gameui: {e}"));
+            launcher.consult(&folder.path, &mut games).unwrap_or_else(|e| eprintln!("hako: {e}"));
         }
         for game in &games {
             if game.doubt.is_empty() {
@@ -253,7 +253,7 @@ fn print(text: &str) -> Result<(), String> {
 fn selected(args: &[String]) -> Result<Vec<Game>, String> {
     let library = load()?;
     for broken in &library.broken {
-        eprintln!("gameui: left out {}.conf, which can't be read: {}", broken.slug, broken.error);
+        eprintln!("hako: left out {}.conf, which can't be read: {}", broken.slug, broken.error);
     }
     select(library, args)
 }
@@ -292,8 +292,8 @@ fn json(games: &[Game]) -> String {
 fn instructions() -> String {
     let program = library::own_program().display().to_string();
     include_str!("llm.md")
-        .replace("'{{gameui}}'", &shell_quote(&program))
-        .replace("{{gameui}}", &program)
+        .replace("'{{hako}}'", &shell_quote(&program))
+        .replace("{{hako}}", &program)
         .replace("{{min_width}}", &MIN_COVER_WIDTH.to_string())
 }
 

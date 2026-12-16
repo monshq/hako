@@ -1,6 +1,6 @@
 //! Running games: natively, or through umu and Proton, each with a Wine prefix of its own.
 //!
-//! `gameui run <slug>` stays for as long as its game does. It's what records the playtime and puts
+//! `hako run <slug>` stays for as long as its game does. It's what records the playtime and puts
 //! the game's window in its place, so both work with the app's window closed and from a terminal.
 
 use std::collections::{BTreeMap, HashSet};
@@ -175,7 +175,7 @@ impl Launcher {
             io::ErrorKind::NotFound if !is_native(&game) => "umu-run isn't installed (package umu-launcher)".into(),
             _ => e.to_string(),
         })?;
-        let mut recorder = records.start(slug).map_err(|e| eprintln!("gameui: no playtime: {e}")).ok();
+        let mut recorder = records.start(slug).map_err(|e| eprintln!("hako: no playtime: {e}")).ok();
         let mut placer = Placer::new(&self.settings, desktop::current());
         let mut beat = Instant::now();
         let (ended, end) = channel();
@@ -230,7 +230,7 @@ impl Launcher {
 
 fn report(result: io::Result<()>) {
     if let Err(e) = result {
-        eprintln!("gameui: playtime: {e}");
+        eprintln!("hako: playtime: {e}");
     }
 }
 
@@ -258,7 +258,7 @@ fn config_environment(config: &Path) -> Result<Environment, String> {
         source "$1" 3>&-
         env -0 >&3
     "#;
-    let out = Command::new("bash").args(["--noprofile", "--norc", "-c", SCRIPT, "gameui"]).arg(config).output();
+    let out = Command::new("bash").args(["--noprofile", "--norc", "-c", SCRIPT, "hako"]).arg(config).output();
     let out = out.map_err(|e| format!("bash: {e}"))?;
     if !out.status.success() {
         return Err(format!("{}: {}", config.display(), String::from_utf8_lossy(&out.stderr).trim()));

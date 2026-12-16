@@ -1,4 +1,6 @@
-# gameui
+# hako
+
+*Hako* (箱) is Japanese for “box”, which is where games used to come in.
 
 A launcher for Windows games (through umu and GE-Proton) and native ones, written with
 [Rune](https://github.com/anomalyco/rune). One program is both the window and a set of terminal
@@ -11,15 +13,15 @@ Windows games: `umu-launcher`. Optional: `7z` and `curl` for Cheat Engine.
 
 ```sh
 cargo build --release      # several minutes the first time: Rune is built from source
-target/release/gameui
-target/release/gameui help # the terminal commands: run, stop, list, add, scan, install, set, …
+target/release/hako
+target/release/hako help # the terminal commands: run, stop, list, add, scan, install, set, …
 ```
 
 | Where | What |
 | --- | --- |
 | `~/.config/wingame/*.conf` | the games |
-| `~/.config/gameui/settings.json` | the settings |
-| `~/.local/share/gameui` | playtime, chosen covers, the first version of each changed config |
+| `~/.config/hako/settings.json` | the settings |
+| `~/.local/share/hako` | playtime, chosen covers, the first version of each changed config |
 | `~/.cache/wingame` | covers and logs |
 | `~/Games/prefixes/<slug>` | a Wine prefix per game (`prefixes` in the settings file) |
 
@@ -38,9 +40,9 @@ With an LLM chosen in the settings, it goes over the list first: it corrects tit
 finds covers, Steam ids and save folders. That runs `claude`, `codex` or `opencode` with any model they
 offer, for OpenCode also local ones. It can only read in the folders searched, and search the web; names of games do end up in those
 searches. What it's told is in `src/discover.md`, and its last question and answer in
-`~/.local/share/gameui/llm`.
+`~/.local/share/hako/llm`.
 
-`gameui scan` does the same in the terminal without showing the list first; `gameui add` adds a folder
+`hako scan` does the same in the terminal without showing the list first; `hako add` adds a folder
 without any LLM.
 
 ## Uninstalling
@@ -48,14 +50,14 @@ without any LLM.
 “Uninstall…” in a game's menu moves its folder to the trash, or deletes it. If other things lie around the
 game, such as patches or archives, it asks whether they go too. It never touches a folder that has another
 game in it. The Wine prefix stays unless you tick it, and playtime always does. Saves in the game's
-folder are copied to `~/.local/share/gameui/saves` first. When a game of the same title is added again, it
+folder are copied to `~/.local/share/hako/saves` first. When a game of the same title is added again, it
 gets its old playtime and prefix back.
 
 ## Save folders
 
 `SAVES=` in a config says where a game's saves are, the way game wikis write it: `%APPDATA%\Studio\Game`,
 `%GAME%\save` (beside the program), or `~/.config/game` for native games. “Show save files” in the menu
-opens it. The LLM finds it for new games; for those you have, `gameui llm` (below) asks for it too.
+opens it. The LLM finds it for new games; for those you have, `hako llm` (below) asks for it too.
 
 ## Where games open
 
@@ -72,12 +74,12 @@ window-rule {
 
 The settings can also move games to a workspace once they open. That needs some code per desktop, in
 `src/desktop.rs`; so far there's niri. Everything else works on any of them. The window's own app id
-is `gameui`.
+is `hako`.
 
 ## Playtime
 
-`gameui run`, which the window uses too, stays with the game and records how long it ran, not counting
-time asleep. `gameui import-lutris` takes over Lutris's hours; importing again replaces them.
+`hako run`, which the window uses too, stays with the game and records how long it ran, not counting
+time asleep. `hako import-lutris` takes over Lutris's hours; importing again replaces them.
 
 ## Keys
 
@@ -111,21 +113,21 @@ at the latest after two minutes).
 The binary carries its own instructions, so an agent needs nothing else:
 
 ```sh
-claude "$(gameui llm)"                               # games in General
-claude "$(gameui llm) Only the category Puzzle."     # or whatever else you'd like
+claude "$(hako llm)"                               # games in General
+claude "$(hako llm) Only the category Puzzle."     # or whatever else you'd like
 ```
 
 It prints what to do, for any LLM that can run commands. No games are in there: the LLM asks for them
-with `gameui games [--category NAME | --all | SLUG...]`, which prints their titles, slugs, paths, and
+with `hako games [--category NAME | --all | SLUG...]`, which prints their titles, slugs, paths, and
 where each cover came from. All covers are saved at 528x704, so covers count as bad when they're missing, were
 composed from an icon or title screen, or come from a `COVER=` image less than 480 pixels wide (the
 widest tile on a 2x display). It's told to leave other categories alone
 unless you mention them, since what it reads goes to whoever runs it.
 
-The agent applies its changes with `gameui set <slug> --name <title> --cover <image>`, which also
-works by hand. That checks the image and copies it to `~/.local/share/gameui/covers`, changes `NAME=`
+The agent applies its changes with `hako set <slug> --name <title> --cover <image>`, which also
+works by hand. That checks the image and copies it to `~/.local/share/hako/covers`, changes `NAME=`
 and `COVER=` in the config, and makes the cover again. Each config's
-first version is kept in `~/.local/share/gameui/original-configs`. A config that can't be changed
+first version is kept in `~/.local/share/hako/original-configs`. A config that can't be changed
 without affecting something else is left alone.
 
 ## Development
@@ -147,7 +149,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/folders.rs` tells which folder is which game's, and `cards.rs` which graphics cards there are.
 - `src/discover.rs` has the LLM check new games; `saves.rs`, `uninstall.rs` and `trash.rs` do what they're called.
 - `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
-  `gameui run`, seeing which games run, reading logs.
+  `hako run`, seeing which games run, reading logs.
 - `src/playtime.rs`, `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
   `desktop.rs` (workspaces) do what they're called.
 - `src/filter.rs` decides what the grid shows: the category and the search.

@@ -1,15 +1,15 @@
 # Tidy up a game library
 
-You are fixing game titles and cover images, and noting save folders, in a personal library managed by `gameui`
-(`{{gameui}}`), which shows it as a grid of covers.
+You are fixing game titles and cover images, and noting save folders, in a personal library managed by `hako`
+(`{{hako}}`), which shows it as a grid of covers.
 
 ## Getting the games
 
 ```sh
-'{{gameui}}' games                     # the games without a category (“General”)
-'{{gameui}}' games --category <name>   # those in one category; can be repeated
-'{{gameui}}' games <slug>...           # just these
-'{{gameui}}' games --all               # everything
+'{{hako}}' games                     # the games without a category (“General”)
+'{{hako}}' games --category <name>   # those in one category; can be repeated
+'{{hako}}' games <slug>...           # just these
+'{{hako}}' games --all               # everything
 ```
 
 It prints JSON, one game per line. Pick by what the user asked for, and without a word from them about
@@ -55,11 +55,11 @@ program's own folder. Native games have Linux paths, which start with `~/` or `/
 ## Applying changes
 
 ```sh
-'{{gameui}}' set <slug> --name 'Proper Title'
-'{{gameui}}' set <slug> --cover /tmp/cover.jpg
-'{{gameui}}' set <slug> --name 'Proper Title' --cover /tmp/cover.jpg
-'{{gameui}}' set <slug> --saves '%LOCALLOW%\Studio\Game'
-'{{gameui}}' games <slug>...           # to check the result
+'{{hako}}' set <slug> --name 'Proper Title'
+'{{hako}}' set <slug> --cover /tmp/cover.jpg
+'{{hako}}' set <slug> --name 'Proper Title' --cover /tmp/cover.jpg
+'{{hako}}' set <slug> --saves '%LOCALLOW%\Studio\Game'
+'{{hako}}' games <slug>...           # to check the result
 ```
 
 `set` checks the image, keeps its own copy, changes the game's config and makes the cover again. Given

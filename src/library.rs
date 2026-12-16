@@ -112,7 +112,7 @@ pub fn load(paths: &Paths) -> io::Result<Library> {
     // Without this check a missing folder looks like an empty library.
     std::fs::read_dir(&paths.configs)?;
     let out = Command::new("bash")
-        .args(["--noprofile", "--norc", "-c", EVAL, "gameui"])
+        .args(["--noprofile", "--norc", "-c", EVAL, "hako"])
         .arg(&paths.configs)
         .env_remove("BASH_ENV")
         .stderr(Stdio::piped())
@@ -169,14 +169,14 @@ fn array(fields: &mut impl Iterator<Item = String>) -> Option<Vec<String>> {
     (0..len).map(|_| fields.next()).collect()
 }
 
-/// The program to launch games with: this one, or `$GAMEUI_WINGAME` to try things without games.
+/// The program to launch games with: this one, or `$HAKO_WINGAME` to try things without games.
 pub fn run_command() -> OsString {
-    std::env::var_os("GAMEUI_WINGAME").unwrap_or_else(|| own_program().into())
+    std::env::var_os("HAKO_WINGAME").unwrap_or_else(|| own_program().into())
 }
 
 /// The path of this program, also after a rebuild or update replaced the file it was started from.
 pub fn own_program() -> PathBuf {
-    let path = std::env::current_exe().unwrap_or_else(|_| "gameui".into());
+    let path = std::env::current_exe().unwrap_or_else(|_| "hako".into());
     match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
         Some(replaced) => replaced.into(),
         None => path,

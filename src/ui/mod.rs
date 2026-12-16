@@ -682,7 +682,7 @@ fn app(launcher: Launcher, runner: Runner) -> App<State> {
         ..AppSpec::new("Games", (1180.0, 800.0), State::new, view::view)
     };
     App::new(spec)
-        .app_id("gameui")
+        .app_id("hako")
         .on_key_capture(on_key_capture)
         // Configs change in the terminal, so coming back is when to look.
         .on_focus(|s, focused, _| if focused { s.reload() })

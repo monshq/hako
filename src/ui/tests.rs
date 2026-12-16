@@ -15,7 +15,7 @@ fn parts() -> (Launcher, Runner, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
     let runner = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
-    let records = fixtures.join("data/gameui/playtime/sessions.jsonl");
+    let records = fixtures.join("data/hako/playtime/sessions.jsonl");
     std::fs::create_dir_all(dir.path().join("data/playtime")).unwrap();
     std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
     let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };

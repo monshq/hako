@@ -9,7 +9,7 @@ use serde_json::Value;
 
 fn get(url: &str, limit: Option<Duration>) -> Result<ureq::Body, String> {
     let config = ureq::Agent::config_builder()
-        .user_agent("gameui")
+        .user_agent("hako")
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(limit)
         .build();

@@ -5,6 +5,6 @@
 !/fixtures/cache/wingame
 /fixtures/cache/wingame/*.log
 /fixtures/data/*
-!/fixtures/data/gameui
+!/fixtures/data/hako
 /fixtures/config/*
 !/fixtures/config/wingame
