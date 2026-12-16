@@ -288,8 +288,11 @@ pub(crate) mod testing {
     use std::os::unix::fs::PermissionsExt;
 
     pub fn script(file: &Path, body: &str) {
-        fs::write(file, format!("#!/usr/bin/env bash\n{body}")).unwrap();
-        fs::set_permissions(file, PermissionsExt::from_mode(0o755)).unwrap();
+        // In the place of an earlier one, which can't be written to while it runs.
+        let new = file.with_extension("new");
+        fs::write(&new, format!("#!/usr/bin/env bash\n{body}")).unwrap();
+        fs::set_permissions(&new, PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(new, file).unwrap();
     }
 
     /// Everything it's asked to do ends up in `calls`.
