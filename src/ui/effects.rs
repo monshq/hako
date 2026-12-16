@@ -118,8 +118,8 @@ fn glow(shape: Shape, since: f32, breath: f32) -> Option<FxLayer> {
     (opacity > 0.0).then(|| {
         let glow = GlowParams {
             color: rgb(GLOW),
-            radius: 15.0,
-            intensity: 1.1,
+            radius: 8.0,
+            intensity: 0.85,
             breathe: 0.5,
             breathe_period: 3.6,
             ..GlowParams::default()
