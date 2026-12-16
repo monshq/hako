@@ -2,7 +2,7 @@
 
 use rune::{Align, Beat, Color, Cx, Easing, El, GrowthSpec, ScrollSpec, Sequence, Spring, SurfaceFit, TextStyle, Tx, col, el, icon, oklch, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, ScrollBar, SegmentedControl, Spinner, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, Menu, MenuItem, ScrollBar, SegmentedControl, Spinner, TextInput,
     Toast, ToastRegion,
 };
 
@@ -58,6 +58,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
     let mut layer = Vec::new();
     panels::build(s, cx.window_size(), &k, &mut layer);
+    game_menu(s, &k, &mut layer);
     if let Some(log) = &s.log {
         log_dialog(s, log, cx.window_size(), &k, &mut layer);
     }
@@ -255,7 +256,7 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         facts.extend(played.last.map(playtime::ago));
     }
     let facts = facts.join(" · ");
-    let (select, launch, edit) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
+    let (select, launch, menu) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
     col()
         .key(format!("game-{}", game.slug))
         .matched(format!("game-{}", game.slug))
@@ -275,7 +276,10 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
             }
         })
         .on_double_press(move |s: &mut State| s.launch(&launch))
-        .on_secondary_press(move |s: &mut State, _, _: &mut Tx| s.open_game(&edit))
+        .on_secondary_press(move |s: &mut State, at, _: &mut Tx| {
+            s.select_slug(&menu);
+            s.menu = Some((menu.clone(), at));
+        })
         .child(cover)
         .child(
             text(&game.name)
@@ -288,6 +292,32 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         .child(
             text(facts).w_full().mt(-10.0).truncate().align(Align::Center).font(k.ty.small).color(k.c.text_faint),
         )
+}
+
+/// What a right click on a game offers.
+fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some((slug, at)) = &s.menu else { return };
+    let item = |label: &str, act: fn(&mut State, &str, &mut Tx)| {
+        let slug = slug.clone();
+        MenuItem::new(label).on_select_tx(move |s: &mut State, tx: &mut Tx| {
+            s.menu = None;
+            act(s, &slug, tx);
+        })
+    };
+    let play = if s.is_running(slug) {
+        item("Stop", |s, slug, _| s.stop(slug))
+    } else {
+        item("Play", |s, slug, _| s.launch(slug))
+    };
+    Menu::new("game-menu")
+        .label("Game")
+        .open(true)
+        .at(at.x, at.y)
+        .item(play)
+        .item(item("Show in file manager", |s, slug, tx| s.show_folder(slug, tx)))
+        .item(item("Settings…", |s, slug, _| s.open_game(slug)).shortcut("Ctrl+E"))
+        .on_close(|s: &mut State| s.menu = None)
+        .build(k, layer);
 }
 
 /// A number of the game's own that stays the same between runs (FNV-1a).

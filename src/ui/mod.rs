@@ -12,10 +12,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
+use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, PointerPress, SurfaceFit, TextEdit, Tx, Waker};
 use rune_kit::AnsiLog;
 
 use crate::filter::{self, Category, Filter};
+use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{Cover, Game, Library};
 use crate::playtime::Played;
@@ -66,6 +67,8 @@ pub struct State {
     played: HashMap<String, Played>,
     /// Bytes on disk, for the games that are there.
     sizes: HashMap<String, u64>,
+    /// The game whose menu is open, and where.
+    menu: Option<(String, PointerPress)>,
     /// Background jobs that run, by what they're about.
     jobs: BTreeSet<String>,
     log_text: AnsiLog,
@@ -143,6 +146,7 @@ impl State {
             settings: Settings::default(),
             played: HashMap::new(),
             sizes: HashMap::new(),
+            menu: None,
             jobs: BTreeSet::new(),
             log_text: AnsiLog::new(),
             frozen: false,
@@ -348,6 +352,24 @@ impl State {
         }
     }
 
+    fn stop(&mut self, slug: &str) {
+        let slug = slug.to_owned();
+        self.job("Stopping the game", move |launcher| launcher.stop(&slug).map(|()| String::new()));
+    }
+
+    fn show_folder(&mut self, slug: &str, tx: &mut Tx) {
+        let Some(game) = self.library.get(slug) else { return };
+        let folder = folders::home(game, &self.settings.game_folders);
+        let shown = if folder.is_dir() {
+            tx.open_path(&folder).map_err(|e| e.to_string())
+        } else {
+            Err(format!("{} isn't there. Is its drive mounted?", folder.display()))
+        };
+        if shown.is_err() {
+            self.done("Opening the folder".into(), shown.map(|()| String::new()));
+        }
+    }
+
     fn exited(&mut self, slug: String, exit: Exit) {
         self.launched.remove(&slug);
         self.running.remove(&slug); // The watcher puts it back if something of it still runs.
@@ -515,8 +537,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// The grid's keys, heard before the search field sees them. Anything else types into the search.
 fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.log.is_some() || s.panel.is_some() {
-        return false; // Dialogs handle their own keys.
+    if s.log.is_some() || s.panel.is_some() || s.menu.is_some() {
+        return false; // Dialogs and menus handle their own keys.
     }
     if ev.is_command('e') {
         if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
@@ -565,7 +587,7 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Typing with the focus elsewhere goes to the search.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Key::Text(text) = &ev.key else { return false };
-    if s.log.is_some() || s.panel.is_some() || tx.text_focused() || ev.mods.cmd || ev.mods.alt || ev.mods.logo || text.trim().is_empty() {
+    if s.log.is_some() || s.panel.is_some() || s.menu.is_some() || tx.text_focused() || ev.mods.cmd || ev.mods.alt || ev.mods.logo || text.trim().is_empty() {
         return false;
     }
     s.search.insert(text);

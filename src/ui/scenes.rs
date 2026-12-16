@@ -54,6 +54,10 @@ pub(super) const SCENES: &[Scene] = &[
             s.open_game(&slug);
         }
     }),
+    ("menu", |s| {
+        load(s);
+        s.menu = s.selected_game().map(|g| (g.slug.clone(), rune::PointerPress { x: 120.0, y: 220.0 }));
+    }),
     ("load-failed", |s| {
         s.frozen = true;
         s.load = Load::Failed("~/.config/wingame: No such file or directory".into());

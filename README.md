@@ -27,6 +27,14 @@ target/release/gameui help # the terminal commands: run, stop, list, add, scan, 
 | `~/.cache/wingame` | covers and logs |
 | `~/Games/prefixes/<slug>` | a Wine prefix per game (`prefixes` in the settings file) |
 
+## Finding games
+
+The settings hold folders full of games; “Look for new games”, or `gameui scan`, registers what's new in
+them. Each folder inside counts as one game, however deep its program sits. If it has several games in
+folders of their own, such as the seasons of a series, each becomes a game. “Add game” and `gameui add`
+treat the folder they're given the same way. `src/folders.rs` has the rules; they also decide which
+folder a game's size is measured in and which one “Show in file manager” opens.
+
 ## Where games open
 
 Every game's window gets a predictable app id: `steam_app_<steam id or slug>`, or `wingame_<slug>` for
@@ -59,11 +67,12 @@ time asleep. `gameui import-lutris` takes over Lutris's hours; importing again r
 | Escape | Clears the search, or closes the log |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous category |
 | Ctrl+L | Opens the log of the latest failure, else of the selected game |
-| Ctrl+E, or a right click | Opens the game's page: title, categories, graphics card, Proton, tools |
+| Ctrl+E | Opens the game's page: title, categories, graphics card, Proton, tools |
 | Ctrl+R | Reloads the configs; switching back to the window does too |
 | Tab | Moves to the categories and notices |
 
-With the mouse: the selection follows the pointer, and a double click launches.
+With the mouse: the selection follows the pointer, a double click launches, and a right click opens the
+game's menu: play or stop, show its folder, settings.
 
 The window opens on "General": games without a category. The others, and "All", are one step away,
 and the search covers the selected one.
@@ -113,6 +122,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 ```
 
 - `src/library.rs` evaluates the configs with bash, `curate.rs` changes them, `add.rs` writes new ones.
+- `src/folders.rs` tells which folder is which game's, and `cards.rs` which graphics cards there are.
 - `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
   `gameui run`, seeing which games run, reading logs.
 - `src/playtime.rs`, `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and

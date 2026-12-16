@@ -390,10 +390,7 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
 
     let slug = game.slug.clone();
     let play = if running {
-        Button::new("Stop").variant(ButtonVariant::Danger).on_press(move |s: &mut State| {
-            let slug = slug.clone();
-            s.job("Stopping the game", move |launcher| launcher.stop(&slug).map(|()| String::new()));
-        })
+        Button::new("Stop").variant(ButtonVariant::Danger).on_press(move |s: &mut State| s.stop(&slug))
     } else {
         Button::new("Play").variant(ButtonVariant::Contrast).on_press(move |s: &mut State| {
             s.panel = None;
@@ -429,8 +426,8 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
     }).build(k));
     let log = slug();
     tools = tools.child(button("Log").on_press(move |s: &mut State| s.open_log(&log)).build(k));
-    let folder = PathBuf::from(&game.exe).parent().map(PathBuf::from).unwrap_or_default();
-    tools = tools.child(opener("Open folder", folder, k));
+    let folder = slug();
+    tools = tools.child(button("Show in file manager").on_press(move |s: &mut State, tx: &mut Tx| s.show_folder(&folder, tx)).build(k));
     let config = slug();
     tools = tools.child(button("Open config file").on_press(move |s: &mut State, tx: &mut Tx| {
         let file = s.backend.as_ref().map(|b| b.launcher().dirs.paths.configs.join(format!("{config}.conf")));
@@ -450,12 +447,4 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
         }).build(k));
     }
     tools
-}
-
-fn opener(label: &str, path: PathBuf, k: &Kit) -> El {
-    Button::new(label).variant(ButtonVariant::Neutral).on_press(move |s: &mut State, tx: &mut Tx| {
-        if let Err(e) = tx.open_path(&path) {
-            s.done("Opening the folder".into(), Err(e.to_string()));
-        }
-    }).build(k)
 }

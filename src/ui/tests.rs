@@ -260,6 +260,39 @@ fn sorting_by_size_puts_the_largest_first_and_unknown_ones_last() {
 }
 
 #[test]
+fn a_right_click_opens_a_menu_that_keeps_keys_to_itself() {
+    let mut w = Window::open();
+    let (x, y) = w.rt.find("game-cinder-salt").unwrap();
+    let right_click = |w: &mut Window| {
+        w.rt.pointer_move(x, y);
+        w.rt.secondary_down(x, y);
+        w.rt.secondary_up(x, y);
+        for _ in 0..5 {
+            w.rt.frame(1.0 / 60.0);
+        }
+    };
+    right_click(&mut w);
+    assert_eq!((w.rt.state.menu.as_ref().unwrap().0.as_str(), w.selected()), ("cinder-salt", "cinder-salt"));
+    w.key(Key::Down);
+    assert_eq!(w.selected(), "cinder-salt", "arrows move in the menu");
+    w.key(Key::Escape);
+    assert!(w.rt.state.menu.is_none());
+    w.type_text("k");
+    assert_eq!(w.rt.state.search.text, "k", "typing searches again");
+    w.key(Key::Escape);
+    for _ in 0..60 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    right_click(&mut w);
+    // The game's folder is made up, so showing it explains that.
+    w.key(Key::Down);
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    assert!(w.rt.state.menu.is_none());
+    assert!(w.rt.state.notices[0].detail.contains("/games/Cinder & Salt isn't there"), "{}", w.rt.state.notices[0].detail);
+}
+
+#[test]
 fn the_game_page_opens_by_key_and_keeps_typing_to_itself() {
     let mut w = Window::open();
     w.rt.key(KeyEvent { key: Key::Command('e'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
