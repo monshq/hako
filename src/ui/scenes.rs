@@ -56,7 +56,7 @@ pub(super) const SCENES: &[Scene] = &[
         s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
         s.track_activity(&Default::default());
         for activity in s.activity.values_mut() {
-            activity.started = Some(-83.0);
+            activity.started = Some(-9.6);
         }
     }),
     ("failed", failed),
@@ -156,6 +156,9 @@ fn load(s: &mut State) {
             // The made-up games have no folders to measure.
             let size = |slug: &String| slug.bytes().fold(7_u64, |h, b| h * 31 % 90_000_049 + u64::from(b)) * 900;
             s.sizes = library.games.iter().map(|g| (g.slug.clone(), size(&g.slug))).collect();
+            // All times there are, and every digit; the first game and a few others have none.
+            let times = [8.7, 24.0, 3.2, 95.0, 6.1, 45.0, 130.0];
+            s.starts = library.games.iter().skip(1).step_by(2).map(|g| g.slug.clone()).zip(times).collect();
             s.set_library(library);
         }
         Err(e) => s.load = Load::Failed(e.to_string()),

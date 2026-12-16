@@ -1,6 +1,6 @@
 //! How long each game took to start the last few times, to tell how far along the next start is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,10 +26,12 @@ impl Starts {
 
     /// How many seconds the game most likely takes. `None` before its first start.
     pub fn expected(&self, slug: &str) -> Option<f64> {
-        let mut took = self.read().remove(slug)?;
-        took.sort_by(f64::total_cmp);
-        // Of two in the middle the faster one: the very first start is often the slow one.
-        took.get(took.len().saturating_sub(1) / 2).copied().filter(|&seconds| seconds > 0.0)
+        usual(self.read().remove(slug)?)
+    }
+
+    /// The same for every game that was started before.
+    pub fn all_expected(&self) -> HashMap<String, f64> {
+        self.read().into_iter().filter_map(|(slug, took)| Some((slug, usual(took)?))).collect()
     }
 
     pub fn record(&self, slug: &str, seconds: f64) -> io::Result<()> {
@@ -42,6 +44,12 @@ impl Starts {
         }
         write_whole(&self.0, &serde_json::to_vec(&all)?)
     }
+}
+
+fn usual(mut took: Vec<f64>) -> Option<f64> {
+    took.sort_by(f64::total_cmp);
+    // Of two in the middle the faster one: the very first start is often the slow one.
+    took.get(took.len().saturating_sub(1) / 2).copied().filter(|&seconds| seconds > 0.0)
 }
 
 /// How far along a start is, from 0 to just under 1.
@@ -60,9 +68,13 @@ pub fn length(seconds: f64) -> String {
     }
 }
 
-/// How long a start took so far, as a stopwatch shows it.
+/// How long a start takes or took so far, as a stopwatch shows it: with tenths below ten seconds.
 pub fn stopwatch(elapsed: f64) -> String {
-    let seconds = elapsed.max(0.0) as u64;
+    let tenths = (elapsed.max(0.0) * 10.0 + 1e-6) as u64;
+    if tenths < 100 {
+        return format!("{}.{}", tenths / 10, tenths % 10);
+    }
+    let seconds = tenths / 10;
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
@@ -111,7 +123,7 @@ mod tests {
 
     #[test]
     fn times_are_told_in_minutes_and_seconds() {
-        assert_eq!([-0.1, 7.9, 60.0, 125.0].map(stopwatch), ["0:00", "0:07", "1:00", "2:05"]);
+        assert_eq!([-0.1, 3.2, 9.99, 10.0, 125.0].map(stopwatch), ["0.0", "3.2", "9.9", "0:10", "2:05"]);
         assert_eq!([0.2, 24.4, 60.0, 95.0].map(length), ["1 s", "24 s", "1 min", "1 min 35 s"]);
     }
 

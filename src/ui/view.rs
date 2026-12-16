@@ -7,7 +7,7 @@ use rune_kit::{
 };
 
 use super::spinner::spinner;
-use super::{effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
+use super::{bolts, effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
 use crate::filter::Category;
 use crate::folders;
 use crate::library::Game;
@@ -51,6 +51,8 @@ const LIFT: &[Beat] = &[
 ];
 /// The bar of a starting game glides from one step to the next.
 const PROGRESS_MOTION: Spring = Spring::new(0.3, 0.0);
+/// How high the digits in the corner of a cover are.
+const CLOCK_SIZE: f32 = 19.0;
 const LIFT_LASTS: f64 = 0.42;
 
 pub(super) fn row_key(row: usize) -> String {
@@ -262,9 +264,18 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     }
     cover = match start {
         Some((elapsed, Some(expected))) => cover.child(progress_bar(startup::progress(elapsed, expected) as f32, width, k)),
-        Some((elapsed, None)) => cover.child(stopwatch(elapsed, k)),
-        None => cover,
+        _ => cover,
     };
+    // The corner has how long it takes to start, or counts that when it isn't known yet.
+    let clock = match (start, s.starts.get(&game.slug)) {
+        (Some((elapsed, None)), _) => Some(("stopwatch", elapsed, "Starting for")),
+        (_, Some(&usual)) => Some(("start-time", usual, "Starts in")),
+        _ => None,
+    };
+    if let Some((key, seconds, label)) = clock {
+        let time = bolts::time(&startup::stopwatch(seconds), CLOCK_SIZE, label);
+        cover = cover.child(el().key(key).pin(None, Some(8.0), Some(8.0), None).child(time));
+    }
     // Its own element, so it can grow while a launch lifts the cover inside.
     let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
@@ -317,20 +328,6 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     } else {
         cell.on_double_press(move |s: &mut State| s.launch(&launch))
     }
-}
-
-/// The time a start took so far, in the corner of a cover, when there's nothing to compare it to.
-fn stopwatch(elapsed: f64, k: &Kit) -> El {
-    row()
-        .key("stopwatch")
-        .pin(None, Some(8.0), Some(8.0), None)
-        .min_w(40.0)
-        .px(6.0)
-        .py(2.0)
-        .center()
-        .radius(4.0)
-        .fill(k.c.bg_base.alpha(0.8))
-        .child(text(startup::stopwatch(elapsed)).font(k.ty.small).color(k.c.text_base))
 }
 
 /// How far a game's start is, along the bottom of its cover.

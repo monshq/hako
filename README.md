@@ -115,6 +115,7 @@ A launched cover crackles with electricity while Proton gets ready, and glows on
 is open (asked from niri; without a window to match, 20 seconds after the game's process appears, and
 at the latest after two minutes). How long that took is remembered, so from the second time on a bar on
 the cover shows how far along it is, going by the middle one of the last five starts.
+The corner of a cover has the usual time, or a stopwatch during the very first start.
 
 ## The launcher
 
@@ -182,7 +183,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/filter.rs` decides what the grid shows: the category and the search.
 - `src/cli.rs` is the commands, and `src/llm.md` what an LLM is told.
 - `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is the grid, `panels.rs`
-  the settings and the game page, `effects.rs` the light around covers, `backdrop.rs` the blurred
+  the settings and the game page, `bolts.rs` the digits of start times, `effects.rs` the light around covers, `backdrop.rs` the blurred
   picture behind them, `popup.rs` the launcher with its tray icon.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To

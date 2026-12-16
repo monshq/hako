@@ -39,6 +39,8 @@ pub enum Event {
     Running { running: BTreeSet<String>, ready: BTreeSet<String> },
     Exited { slug: String, exit: Exit },
     Played(HashMap<String, Played>),
+    /// How many seconds games take to start, for those that were started before.
+    Starts(HashMap<String, f64>),
     /// How many bytes the games' folders hold, without the games that aren't there.
     Sized(HashMap<String, u64>),
     /// What uninstalling a game can remove.
@@ -127,6 +129,7 @@ impl Backend {
             let records = Records::new(&dirs.data);
             records.recover().ok(); // It's only housekeeping; the next try may work.
             reports.send(Event::Played(records.totals()));
+            reports.send(Event::Starts(Starts::new(&dirs.data).all_expected()));
             let sizes_file = dirs.data.join("sizes.json");
             if measured.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
                 let known = std::fs::read(&sizes_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -268,7 +271,9 @@ impl Backend {
     pub fn started(&self, slug: &str, seconds: f64) {
         if seconds < Readiness::GIVE_UP.as_secs_f64() {
             // Without it there's no progress bar the next time, and nothing else is wrong.
-            Starts::new(&self.launcher.dirs.data).record(slug, seconds).ok();
+            let starts = Starts::new(&self.launcher.dirs.data);
+            starts.record(slug, seconds).ok();
+            self.reports.send(Event::Starts(starts.all_expected()));
         }
     }
 

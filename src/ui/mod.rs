@@ -2,6 +2,7 @@
 
 mod backdrop;
 mod backend;
+mod bolts;
 mod effects;
 mod panels;
 mod popup;
@@ -81,6 +82,8 @@ pub struct State {
     models: BTreeMap<Agent, Models>,
     proton: ProtonUpdate,
     played: HashMap<String, Played>,
+    /// How many seconds each game takes to start, where that's known.
+    starts: HashMap<String, f64>,
     /// Bytes on disk, for the games that are there.
     sizes: HashMap<String, u64>,
     /// The game whose menu is open, and where.
@@ -152,8 +155,8 @@ struct Notice {
     until: Option<f64>,
 }
 
-/// How often the bar of a starting game moves, in seconds; motion fills the time between.
-const PROGRESS_EVERY: f64 = 0.2;
+/// How often the time of a starting game moves on, in seconds: its stopwatch shows tenths.
+const PROGRESS_EVERY: f64 = 0.1;
 
 /// How long good news stays.
 const NEWS_LASTS: f64 = 6.0;
@@ -199,6 +202,7 @@ impl State {
             models: BTreeMap::new(),
             proton: ProtonUpdate::default(),
             played: HashMap::new(),
+            starts: HashMap::new(),
             sizes: HashMap::new(),
             menu: None,
             jobs: BTreeSet::new(),
@@ -565,6 +569,8 @@ impl State {
                 self.played = played;
                 self.resort();
             }
+            Event::Starts(starts) if starts == self.starts => return false,
+            Event::Starts(starts) => self.starts = starts,
             Event::Sized(sizes) if sizes == self.sizes => return false,
             Event::Sized(sizes) => {
                 // The first time ever the games are there already; they just take their places.
@@ -609,9 +615,10 @@ impl State {
         }
         let wait = self.progress_due - self.now;
         if wait <= 0.0 {
-            self.progress_due = self.now + PROGRESS_EVERY;
+            // Counted from when it was due, so a late frame doesn't make the next one late.
+            self.progress_due = (self.progress_due + PROGRESS_EVERY).max(self.now);
         }
-        tx.wake_after(Duration::from_secs_f64(if wait > 0.0 { wait } else { PROGRESS_EVERY }));
+        tx.wake_after(Duration::from_secs_f64((self.progress_due - self.now).max(0.01)));
         wait <= 0.0
     }
 
