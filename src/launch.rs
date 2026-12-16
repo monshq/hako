@@ -43,6 +43,7 @@ fn steam_id(game: &Game) -> String {
     if game.appid.is_empty() || game.appid == "480" { game.slug.replace('-', "_") } else { game.appid.clone() }
 }
 
+#[derive(Clone, Debug)]
 pub struct Launcher {
     pub dirs: Dirs,
     pub settings: Settings,

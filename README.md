@@ -1,22 +1,53 @@
 # gameui
 
-A desktop game library on top of the `wingame` CLI, written with [Rune](https://github.com/anomalyco/rune).
-`wingame` stays in charge: this app reads its configs (`~/.config/wingame/*.conf`) and art
-(`~/.cache/wingame/art`) and starts games with `wingame run <slug>`. The window never writes to
-either; only `gameui set` changes configs, and only titles and covers.
+A launcher for Windows games (through umu and GE-Proton) and native ones, written with
+[Rune](https://github.com/anomalyco/rune). One program is both the window and a set of terminal
+commands.
+
+It grew out of the `wingame` script and still uses its files, so both work side by side: one bash
+config per game in `~/.config/wingame/*.conf`, and covers and logs in `~/.cache/wingame`. It calls
+neither `wingame` nor Lutris.
 
 ## Build and run
 
-Needs a Rust toolchain (1.99), `bash`, `setsid` (util-linux) and Vulkan drivers.
+Needs a Rust toolchain (1.99), a C compiler, `bash`, `setsid` (util-linux) and Vulkan drivers. To run
+Windows games: `umu-launcher`. Optional: `7z` and `curl` for Cheat Engine.
 
 ```sh
 cargo build --release      # several minutes the first time: Rune is built from source
 target/release/gameui
+target/release/gameui help # the terminal commands: run, stop, list, add, scan, install, set, …
 ```
 
-`XDG_CONFIG_HOME` and `XDG_CACHE_HOME` work as they do for `wingame`. `GAMEUI_WINGAME` picks another
-`wingame` script; otherwise it's the one on `PATH`, then `~/.local/bin/wingame`.
-The window's app id, for niri rules, is `gameui`.
+| Where | What |
+| --- | --- |
+| `~/.config/wingame/*.conf` | the games |
+| `~/.config/gameui/settings.json` | the settings |
+| `~/.local/share/gameui` | playtime, chosen covers, the first version of each changed config |
+| `~/.cache/wingame` | covers and logs |
+| `~/Games/prefixes/<slug>` | a Wine prefix per game (`prefixes` in the settings file) |
+
+## Where games open
+
+Every game's window gets a predictable app id: `steam_app_<steam id or slug>`, or `wingame_<slug>` for
+native games. A window rule on those is the best way to choose a workspace, since it applies before
+the window appears. For niri:
+
+```
+window-rule {
+    match app-id="^(steam_app|wingame)_"
+    open-on-workspace "game"
+}
+```
+
+The settings can also move games to a workspace once they open. That needs some code per desktop, in
+`src/desktop.rs`; so far there's niri. Everything else works on any of them. The window's own app id
+is `gameui`.
+
+## Playtime
+
+`gameui run`, which the window uses too, stays with the game and records how long it ran, not counting
+time asleep. `gameui import-lutris` takes over Lutris's hours; importing again replaces them.
 
 ## Keys
 
@@ -28,6 +59,7 @@ The window's app id, for niri rules, is `gameui`.
 | Escape | Clears the search, or closes the log |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next, previous category |
 | Ctrl+L | Opens the log of the latest failure, else of the selected game |
+| Ctrl+E, or a right click | Opens the game's page: title, categories, graphics card, Proton, tools |
 | Ctrl+R | Reloads the configs; switching back to the window does too |
 | Tab | Moves to the categories and notices |
 
@@ -54,14 +86,14 @@ gameui llm some-slug other-slug            # just these, for any LLM that can ru
 ```
 
 It prints what to do, followed by the games as JSON: title, slug, path, and where each cover came
-from. `wingame` saves every cover at 528x704, so covers count as bad when they're missing, were
+from. All covers are saved at 528x704, so covers count as bad when they're missing, were
 composed from an icon or title screen, or come from a `COVER=` image less than 480 pixels wide (the
 widest tile on a 2x display). Titles in other categories stay out unless you ask for them, since all
 this goes to whoever runs the LLM.
 
 The agent applies its changes with `gameui set <slug> --name <title> --cover <image>`, which also
 works by hand. That checks the image and copies it to `~/.local/share/gameui/covers`, changes `NAME=`
-and `COVER=` in the config, and runs `wingame art <slug>`, which updates Lutris too. Each config's
+and `COVER=` in the config, and makes the cover again. Each config's
 first version is kept in `~/.local/share/gameui/original-configs`. A config that can't be changed
 without affecting something else is left alone.
 
@@ -80,13 +112,16 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 (source fixtures/env && cargo run)
 ```
 
-- `src/library.rs` evaluates the configs with bash and finds art.
+- `src/library.rs` evaluates the configs with bash, `curate.rs` changes them, `add.rs` writes new ones.
+- `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
+  `gameui run`, seeing which games run, reading logs.
+- `src/playtime.rs`, `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
+  `desktop.rs` (workspaces) do what they're called.
 - `src/filter.rs` decides what the grid shows: the category and the search.
-- `src/process.rs` launches games, sees which ones run, and reads logs.
-- `src/curate.rs` judges covers and changes titles and covers; `src/cli.rs` is the commands, and
-  `src/llm.md` what an LLM is told.
-- `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is how it looks,
-  `effects.rs` the light around covers, `backdrop.rs` the blurred picture behind them.
+- `src/cli.rs` is the commands, and `src/llm.md` what an LLM is told.
+- `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is the grid, `panels.rs`
+  the settings and the game page, `effects.rs` the light around covers, `backdrop.rs` the blurred
+  picture behind them.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To
 move it, change every `rev`, compare `[patch.crates-io]` with Rune's own, and open a real window:

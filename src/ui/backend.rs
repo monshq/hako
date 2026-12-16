@@ -1,7 +1,7 @@
 //! The threads behind the window: loading the library, running games, watching which ones run.
 //! They report through a channel that the window drains in `poll`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 
 use crate::desktop;
-use crate::library::{self, Game, Library, Paths};
+use crate::launch::Launcher;
+use crate::library::{self, Game, Library};
+use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
+use crate::settings::Settings;
 
 /// How often to look for games started or closed outside this app.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
@@ -24,11 +27,14 @@ pub enum Event {
     /// `ready` are the running games that also have shown up on screen.
     Running { running: BTreeSet<String>, ready: BTreeSet<String> },
     Exited { slug: String, exit: Exit },
+    Played(HashMap<String, Played>),
+    /// A background job ended, with what to tell about it.
+    Done { job: String, result: Result<String, String> },
 }
 
 pub struct Backend {
-    paths: Paths,
-    wingame: Runner,
+    launcher: Launcher,
+    runner: Runner,
     reports: Reports,
     events: Receiver<Event>,
     watcher: Sender<Watch>,
@@ -58,44 +64,67 @@ impl Reports {
 
 impl Backend {
     /// Starts watching and loading at once.
-    pub fn start(paths: Paths, wingame: Runner, waker: Waker) -> Backend {
+    pub fn start(launcher: Launcher, runner: Runner, waker: Waker) -> Backend {
         let (events, received) = channel();
         let reports = Reports { events, waker };
         let (watcher, orders) = channel();
         let to_window = reports.clone();
         thread::spawn(move || watch(&orders, &to_window));
-        let backend = Backend { paths, wingame, reports, events: received, watcher };
+        let backend = Backend { launcher, runner, reports, events: received, watcher };
         backend.reload();
         backend
     }
 
     pub fn reload(&self) {
-        let (paths, reports, watcher) = (self.paths.clone(), self.reports.clone(), self.watcher.clone());
+        let (dirs, reports, watcher) = (self.launcher.dirs.clone(), self.reports.clone(), self.watcher.clone());
         thread::spawn(move || {
-            let library = library::load(&paths).map_err(|e| format!("{}: {e}", paths.configs.display()));
+            let paths = &dirs.paths;
+            let library = library::load(paths).map_err(|e| format!("{}: {e}", paths.configs.display()));
             if let Ok(library) = &library {
                 watcher.send(Watch::Games(library.games.clone())).ok();
             }
             reports.send(Event::Loaded(library));
+            let records = Records::new(&dirs.data);
+            records.recover().ok(); // It's only housekeeping; the next try may work.
+            reports.send(Event::Played(records.totals()));
         });
     }
 
+    /// Runs `work` on a thread of its own, then reports and reloads the library.
+    pub fn job(&self, job: &str, work: impl FnOnce(&Launcher) -> Result<String, String> + Send + 'static) {
+        let (launcher, reports, job) = (self.launcher.clone(), self.reports.clone(), job.to_owned());
+        thread::spawn(move || {
+            let result = work(&launcher);
+            reports.send(Event::Done { job, result });
+        });
+    }
+
+    pub fn launcher(&self) -> &Launcher {
+        &self.launcher
+    }
+
+    pub fn change_settings(&mut self, settings: &Settings) -> std::io::Result<()> {
+        self.launcher.settings.clone_from(settings);
+        self.launcher.dirs.save(settings)
+    }
+
     pub fn launch(&self, slug: &str) {
-        let (wingame, slug) = (self.wingame.clone(), slug.to_owned());
+        let (runner, slug, data) = (self.runner.clone(), slug.to_owned(), self.launcher.dirs.data.clone());
         let (reports, watcher) = (self.reports.clone(), self.watcher.clone());
         watcher.send(Watch::Launched).ok();
         thread::spawn(move || {
-            let exit = match wingame.launch(&slug) {
+            let exit = match runner.launch(&slug) {
                 Ok(game) => game.wait(),
                 Err(e) => Exit::Failed { title: "failed to start", reason: e.to_string() },
             };
             reports.send(Event::Exited { slug, exit });
             watcher.send(Watch::Now).ok();
+            reports.send(Event::Played(Records::new(&data).totals()));
         });
     }
 
-    pub fn wingame(&self) -> &Runner {
-        &self.wingame
+    pub fn runner(&self) -> &Runner {
+        &self.runner
     }
 
     pub fn next_event(&self) -> Option<Event> {

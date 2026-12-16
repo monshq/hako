@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 use rune::{Env, Mods, Runtime};
 
 use super::*;
+use crate::library::Paths;
+use crate::settings::Dirs;
 
 struct Window {
     rt: Runtime<State>,
@@ -17,10 +19,16 @@ impl Window {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
-        let wingame = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
+        let runner = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
+        let records = fixtures.join("data/gameui/playtime/sessions.jsonl");
+        std::fs::create_dir_all(dir.path().join("data/playtime")).unwrap();
+        std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
+        let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
+        let settings = Settings::default();
+        let launcher = Launcher { dirs, settings, protons: dir.path().join("protons"), online: false };
         let mut window =
-            Window { rt: app(paths, wingame).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
-        window.until(|s| s.load == Load::Ready);
+            Window { rt: app(launcher, runner).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
+        window.until(|s| s.load == Load::Ready && !s.played.is_empty());
         window
     }
 
@@ -217,4 +225,55 @@ fn the_backdrop_waits_for_the_selection_to_rest() {
     w.key(Key::Right);
     assert_eq!(w.rt.state.backdrop.as_ref().unwrap().0, "ashen-orchard", "still moving");
     w.until(|s| s.backdrop.as_ref().is_some_and(|(slug, _)| slug == "cinder-salt"));
+}
+
+#[test]
+fn sorting_by_playtime_is_remembered_and_gives_way_to_a_search() {
+    let mut w = Window::open();
+    let top = |w: &Window, n: usize| -> Vec<String> {
+        w.rt.state.visible.iter().take(n).map(|&i| w.rt.state.library.games[i].slug.clone()).collect()
+    };
+    w.rt.update(|s, tx| s.sort_by(Sort::MostPlayed, tx));
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!(top(&w, 2), ["wintermark", "dustwake"]);
+    w.rt.update(|s, tx| s.sort_by(Sort::Recent, tx));
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!(top(&w, 3), ["dustwake", "wintermark", "ashen-orchard"], "the rest keeps its order");
+    let dirs = w.rt.state.backend.as_ref().unwrap().launcher().dirs.clone();
+    assert_eq!(dirs.settings().sort, Sort::Recent);
+    w.type_text("harbor");
+    assert_eq!(top(&w, 2), ["harbor-lights", "iron-harbor-2"]);
+}
+
+#[test]
+fn the_game_page_opens_by_key_and_keeps_typing_to_itself() {
+    let mut w = Window::open();
+    w.rt.key(KeyEvent { key: Key::Command('e'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
+    w.rt.frame(1.0 / 60.0);
+    assert!(matches!(w.rt.state.panel, Some(Panel::Game(_))));
+    w.type_text("x");
+    w.key(Key::Right);
+    assert_eq!((w.rt.state.search.text.as_str(), w.rt.state.selected), ("", 0));
+    w.key(Key::Escape);
+    assert!(w.rt.state.panel.is_none());
+    w.type_text("k");
+    assert_eq!(w.rt.state.search.text, "k", "and typing searches again");
+}
+
+#[test]
+fn news_about_jobs_comes_and_goes_but_failures_stay() {
+    let mut w = Window::open();
+    w.rt.update(|s, _| {
+        s.job("Good", |_| Ok("All good".into()));
+        s.job("Quiet", |_| Ok(String::new()));
+        s.job("Bad", |_| Err("no luck".into()));
+    });
+    w.rt.frame(1.0 / 60.0);
+    w.until(|s| s.jobs.is_empty());
+    let titles = |s: &State| s.notices.iter().map(|n| n.title.clone()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(titles(&w.rt.state), ["All good".to_owned(), "Bad failed".into()].into());
+    for _ in 0..500 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(titles(&w.rt.state), ["Bad failed".to_owned()].into());
 }

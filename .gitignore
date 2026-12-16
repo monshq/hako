@@ -4,3 +4,7 @@
 /fixtures/cache/*
 !/fixtures/cache/wingame
 /fixtures/cache/wingame/*.log
+/fixtures/data/*
+!/fixtures/data/gameui
+/fixtures/config/*
+!/fixtures/config/wingame

@@ -6,9 +6,11 @@ use rune_kit::{
     Toast, ToastRegion,
 };
 
-use super::{effects, Load, LogWindow, Notice, State};
+use super::{effects, panels, Load, LogWindow, Notice, State};
 use crate::filter::Category;
 use crate::library::Game;
+use crate::playtime;
+use crate::settings::Sort;
 
 pub(super) const GRID: &str = "grid";
 pub(super) const SEARCH: &str = "search";
@@ -21,7 +23,7 @@ pub(super) const CELL_MAX: f32 = 240.0;
 pub(super) const RADIUS: f32 = 10.0;
 const GAP: f32 = 18.0;
 const PAD: f32 = 24.0;
-const TITLE: f32 = 36.0;
+const TITLE: f32 = 54.0;
 /// Room above the first row for the effects around its covers.
 const GRID_TOP: f32 = 24.0;
 
@@ -51,11 +53,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
 
     let mut layer = Vec::new();
+    panels::build(s, cx.window_size(), &k, &mut layer);
     if let Some(log) = &s.log {
         log_dialog(s, log, cx.window_size(), &k, &mut layer);
     }
     // Keyed, since it would lose its scroll position when the backdrop before it comes or goes.
-    let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, &k)).child(match &s.load {
+    let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, width, &k)).child(match &s.load {
         Load::Loading => message(&k, Some(Spinner::new().build(&k)), "Loading games…", "", None),
         Load::Failed(error) => {
             let retry = Button::new("Try again").on_press(|s: &mut State| s.reload()).build(&k);
@@ -124,19 +127,41 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
     if running > 0 {
         bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k).key("running-count"));
     }
-    bar
+    bar.child(
+        Button::new("Add game").variant(ButtonVariant::Ghost).on_press(panels::add_folder).build(k).key("add-game"),
+    )
+    .child(
+        Button::new("Settings")
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut State| s.open_settings())
+            .build(k)
+            .key("settings"),
+    )
 }
 
-fn categories(s: &State, k: &Kit) -> El {
+fn categories(s: &State, width: f32, k: &Kit) -> El {
     let labels: Vec<&str> = s.categories.iter().map(Category::label).collect();
     let current = s.categories.iter().position(|c| *c == s.category);
-    row().w_full().px(PAD).child(
-        SegmentedControl::new(&labels, current)
-            .key("categories")
-            .label("Category")
+    let categories = SegmentedControl::new(&labels, current)
+        .key("categories")
+        .label("Category")
+        .fit()
+        .scrolls(true)
+        .on_pick(|s: &mut State, i, tx: &mut Tx| s.set_category(i, tx))
+        .build(k);
+    let bar = row().w_full().px(PAD).gap(16.0).justify_between();
+    let bar = bar.child(row().key("category-box").shrink().min_w(0.0).child(categories));
+    if width < 640.0 {
+        return bar;
+    }
+    const ORDERS: [(Sort, &str); 3] = [(Sort::Name, "A–Z"), (Sort::Recent, "Recent"), (Sort::MostPlayed, "Most played")];
+    let current = ORDERS.iter().position(|(sort, _)| *sort == s.settings.sort);
+    bar.child(
+        SegmentedControl::new(&ORDERS.map(|(_, label)| label), current)
+            .key("order")
+            .label("Order")
             .fit()
-            .scrolls(true)
-            .on_pick(|s: &mut State, i, tx: &mut Tx| s.set_category(i, tx))
+            .on_pick(|s: &mut State, i, tx: &mut Tx| s.sort_by(ORDERS[i].0, tx))
             .build(k),
     )
 }
@@ -219,7 +244,11 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     }
     // Its own element, so it can grow while a launch lifts the cover inside.
     let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
-    let (select, launch) = (game.slug.clone(), game.slug.clone());
+    let played = s.played.get(&game.slug).copied().unwrap_or_default();
+    let mut history = vec![playtime::duration(played.seconds)];
+    history.extend(played.last.filter(|_| played.seconds >= 60).map(playtime::ago));
+    let history = history.join(" · ");
+    let (select, launch, edit) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
     col()
         .key(format!("game-{}", game.slug))
         .matched(format!("game-{}", game.slug))
@@ -239,6 +268,7 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
             }
         })
         .on_double_press(move |s: &mut State| s.launch(&launch))
+        .on_secondary_press(move |s: &mut State, _, _: &mut Tx| s.open_game(&edit))
         .child(cover)
         .child(
             text(&game.name)
@@ -247,6 +277,9 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
                 .align(Align::Center)
                 .font(if selected { k.ty.ui_medium } else { k.ty.ui })
                 .color(if selected { k.c.text_base } else { k.c.text_muted }),
+        )
+        .child(
+            text(history).w_full().mt(-10.0).truncate().align(Align::Center).font(k.ty.small).color(k.c.text_faint),
         )
 }
 
@@ -286,7 +319,7 @@ fn placeholder(game: &Game, width: f32, art: El) -> El {
 
 fn no_games(s: &State, k: &Kit) -> El {
     if s.library.games.is_empty() {
-        return message(k, None, "No games yet", "Add some with “wingame scan” or “wingame add” in a terminal.", None);
+        return message(k, None, "No games yet", "Pick the folder of a game with “Add game”, or a folder full of them in the settings.", None);
     }
     let place = match &s.category {
         Category::All => String::new(),
@@ -319,10 +352,13 @@ fn message(k: &Kit, lead: Option<El>, title: &str, detail: &str, action: Option<
 }
 
 fn notices(s: &State, k: &Kit) -> El {
-    s.notices.iter().fold(ToastRegion::new(), |region, n| region.toast(notice(n, k))).build(k)
+    let working = s.jobs.iter().map(|job| {
+        Toast::new(format!("job-{job}"), format!("{job}…")).lead(Spinner::new().build(k)).build(k)
+    });
+    working.chain(s.notices.iter().map(|n| notice(n, s.library.get(&n.slug).is_some(), k))).fold(ToastRegion::new(), ToastRegion::toast).build(k)
 }
 
-fn notice(n: &Notice, k: &Kit) -> El {
+fn notice(n: &Notice, has_log: bool, k: &Kit) -> El {
     let (log, close) = (n.slug.clone(), n.slug.clone());
     let mut toast = Toast::new(format!("notice-{}", n.slug), &n.title)
         .wrap_title(true)
@@ -332,6 +368,8 @@ fn notice(n: &Notice, k: &Kit) -> El {
     }
     if n.failed {
         toast = toast.lead(icon(k.glyph.circle_x, 18.0).color(k.c.danger.icon));
+    }
+    if n.failed && has_log {
         toast = toast.action(k, "View log", true, move |s: &mut State, _: &mut Tx| s.open_log(&log));
     }
     toast.build(k)

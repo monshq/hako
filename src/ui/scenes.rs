@@ -3,7 +3,9 @@
 
 use super::{Load, Notice, State};
 use crate::filter::Category;
-use crate::library::{self, Paths};
+use crate::library;
+use crate::playtime::Records;
+use crate::settings::Dirs;
 
 type Scene = (&'static str, fn(&mut State));
 
@@ -37,9 +39,20 @@ pub(super) const SCENES: &[Scene] = &[
         failed(s);
         s.log = Some(super::LogWindow {
             title: format!("{} log", s.library.games[s.visible[0]].name),
+            slug: None,
             path: Some("/tmp/example.log".into()),
         });
         s.log_text = rune_kit::AnsiLog::parse(&SAMPLE_LOG.repeat(8));
+    }),
+    ("settings", |s| {
+        load(s);
+        s.open_settings();
+    }),
+    ("game", |s| {
+        load(s);
+        if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
+            s.open_game(&slug);
+        }
     }),
     ("load-failed", |s| {
         s.frozen = true;
@@ -58,7 +71,10 @@ err:module:import_dll Library d3dx9_43.dll not found
 fn load(s: &mut State) {
     s.frozen = true;
     s.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
-    match library::load(&Paths::from_env()) {
+    let dirs = Dirs::from_env();
+    s.played = Records::new(&dirs.data).totals();
+    s.settings = dirs.settings();
+    match library::load(&dirs.paths) {
         Ok(library) => s.set_library(library),
         Err(e) => s.load = Load::Failed(e.to_string()),
     }
@@ -80,5 +96,6 @@ fn failed(s: &mut State) {
         title: format!("{} failed to start", game.name),
         detail: "wingame: no GE-Proton in ~/.local/share/Steam/compatibilitytools.d".into(),
         failed: true,
+        until: None,
     });
 }

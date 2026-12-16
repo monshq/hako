@@ -3,20 +3,26 @@
 mod backdrop;
 mod backend;
 mod effects;
+mod panels;
 mod scenes;
 mod view;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
 use rune_kit::AnsiLog;
 
 use crate::filter::{self, Category, Filter};
-use crate::library::{Cover, Game, Library, Paths};
+use crate::launch::Launcher;
+use crate::library::{Cover, Game, Library};
+use crate::playtime::Played;
 use crate::process::{Exit, Runner};
+use crate::settings::{Settings, Sort};
 use backend::{Backend, Event};
+use panels::Panel;
 
 /// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
 const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
@@ -53,6 +59,13 @@ pub struct State {
     /// Newest last, one per game.
     notices: Vec<Notice>,
     log: Option<LogWindow>,
+    /// When to look for new lines in an open log.
+    log_due: f64,
+    panel: Option<Panel>,
+    settings: Settings,
+    played: HashMap<String, Played>,
+    /// Background jobs that run, by what they're about.
+    jobs: BTreeSet<String>,
     log_text: AnsiLog,
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
@@ -83,10 +96,17 @@ struct Notice {
     title: String,
     detail: String,
     failed: bool,
+    /// When it goes away by itself, on the window's clock.
+    until: Option<f64>,
 }
+
+/// How long good news stays.
+const NEWS_LASTS: f64 = 6.0;
 
 struct LogWindow {
     title: String,
+    /// The game it's of; its log is read again while the window is open.
+    slug: Option<String>,
     /// The file behind it, for opening in another app.
     path: Option<PathBuf>,
 }
@@ -116,17 +136,23 @@ impl State {
             now: 0.0,
             notices: Vec::new(),
             log: None,
+            log_due: 0.0,
+            panel: None,
+            settings: Settings::default(),
+            played: HashMap::new(),
+            jobs: BTreeSet::new(),
             log_text: AnsiLog::new(),
             frozen: false,
         }
     }
 
-    fn start(&mut self, paths: Paths, wingame: Runner, waker: Waker) {
+    fn start(&mut self, launcher: Launcher, runner: Runner, waker: Waker) {
         if self.frozen {
             return;
         }
         self.images = Some(ImageCache::new(waker.clone()));
-        self.backend = Some(Backend::start(paths, wingame, waker));
+        self.settings = launcher.settings.clone();
+        self.backend = Some(Backend::start(launcher, runner, waker));
     }
 
     fn selected_game(&self) -> Option<&Game> {
@@ -161,7 +187,7 @@ impl State {
         }
         let rest = self.moved + BACKDROP_REST - self.now;
         if rest > 0.0 && self.backdrop.is_some() {
-            tx.wake_after(std::time::Duration::from_secs_f64(rest));
+            tx.wake_after(Duration::from_secs_f64(rest));
             return false;
         }
         let Some(slug) = selected else { return self.backdrop.take().is_some() };
@@ -186,6 +212,16 @@ impl State {
         }
         let filter = Filter { query: self.search.text.clone(), category: self.category.clone() };
         self.visible = filter.apply(&self.library.games);
+        if self.search.text.trim().is_empty() {
+            // A search has the best match first instead.
+            let (games, played) = (&self.library.games, &self.played);
+            let of = |i: usize| played.get(&games[i].slug).copied().unwrap_or_default();
+            match self.settings.sort {
+                Sort::Name => {}
+                Sort::Recent => self.visible.sort_by_key(|&i| std::cmp::Reverse(of(i).last)),
+                Sort::MostPlayed => self.visible.sort_by_key(|&i| std::cmp::Reverse(of(i).seconds)),
+            }
+        }
         self.selected = self.selected.min(self.visible.len().saturating_sub(1));
         self.load_covers();
     }
@@ -283,12 +319,7 @@ impl State {
         let Some(name) = self.library.get(slug).map(|g| g.name.clone()) else { return };
         self.notices.retain(|n| n.slug != slug);
         if self.is_running(slug) {
-            self.notices.push(Notice {
-                slug: slug.to_owned(),
-                title: format!("{name} is already running"),
-                detail: String::new(),
-                failed: false,
-            });
+            self.tell(slug, format!("{name} is already running"));
             return;
         }
         if let Some(backend) = &self.backend {
@@ -311,8 +342,49 @@ impl State {
         self.notices.retain(|n| n.slug != slug);
         if let Exit::Failed { title, reason } = exit {
             let name = self.library.get(&slug).map_or(slug.as_str(), |g| &g.name);
-            self.notices.push(Notice { title: format!("{name} {title}"), slug, detail: reason, failed: true });
+            self.notices.push(Notice { title: format!("{name} {title}"), slug, detail: reason, failed: true, until: None });
         }
+    }
+
+    /// Shows good news about a game, or about a job, for a moment.
+    fn tell(&mut self, about: &str, title: String) {
+        self.dismiss(about);
+        let until = Some(self.now + NEWS_LASTS);
+        self.notices.push(Notice { slug: about.to_owned(), title, detail: String::new(), failed: false, until });
+    }
+
+    /// Starts a job unless the same one runs already.
+    fn job(&mut self, job: &str, work: impl FnOnce(&Launcher) -> Result<String, String> + Send + 'static) {
+        self.dismiss(job);
+        if let Some(backend) = &self.backend && self.jobs.insert(job.to_owned()) {
+            backend.job(job, work);
+        }
+    }
+
+    fn done(&mut self, job: String, result: Result<String, String>) {
+        self.jobs.remove(&job);
+        match result {
+            Ok(news) if news.is_empty() => {}
+            Ok(news) => self.tell(&job, news),
+            Err(detail) => {
+                self.dismiss(&job);
+                self.notices.push(Notice { title: format!("{job} failed"), slug: job, detail, failed: true, until: None });
+            }
+        }
+        self.reload();
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        let saved = self.backend.as_mut().map(|b| b.change_settings(&self.settings));
+        if let Some(Err(e)) = saved {
+            self.done("Saving the settings".into(), Err(e.to_string()));
+        }
+    }
+
+    fn sort_by(&mut self, sort: Sort, tx: &mut Tx) {
+        self.change_settings(|s| s.sort = sort);
+        self.filter_changed(tx);
     }
 
     fn dismiss(&mut self, slug: &str) {
@@ -320,12 +392,13 @@ impl State {
     }
 
     fn open_log(&mut self, slug: &str) {
-        let Some(wingame) = self.backend.as_ref().map(Backend::wingame) else { return };
+        let Some(wingame) = self.backend.as_ref().map(Backend::runner) else { return };
         let name = self.library.get(slug).map_or(slug, |g| &g.name);
         let text = wingame.log(slug);
         let text = if text.trim().is_empty() { "Nothing logged yet." } else { &text };
         let path = Some(wingame.log_path(slug)).filter(|p| p.is_file());
-        self.log = Some(LogWindow { title: format!("{name} log"), path });
+        self.log = Some(LogWindow { title: format!("{name} log"), slug: Some(slug.to_owned()), path });
+        self.log_due = self.now + 1.0;
         self.log_text = AnsiLog::parse(text);
     }
 
@@ -338,11 +411,11 @@ impl State {
     }
 
     fn open_broken_configs(&mut self) {
-        let mut text = String::from("wingame can't load these configs either:\n");
+        let mut text = String::from("These configs can't be loaded:\n");
         for broken in &self.library.broken {
             text.push_str(&format!("\n{}.conf\n{}\n", broken.slug, broken.error));
         }
-        self.log = Some(LogWindow { title: "Unreadable configs".into(), path: None });
+        self.log = Some(LogWindow { title: "Unreadable configs".into(), slug: None, path: None });
         self.log_text = AnsiLog::parse(&text);
     }
 
@@ -364,7 +437,49 @@ impl State {
                 self.track_activity(&ready);
             }
             Event::Exited { slug, exit } => self.exited(slug, exit),
+            Event::Played(played) if played == self.played => return false,
+            Event::Played(played) => {
+                self.played = played;
+                let selected = self.selected_game().map(|g| g.slug.clone());
+                self.refilter();
+                if let Some(slug) = selected {
+                    self.select_slug(&slug);
+                }
+            }
+            Event::Done { job, result } => self.done(job, result),
         }
+        true
+    }
+}
+
+impl State {
+    fn clear_old_news(&mut self, tx: &mut Tx) -> bool {
+        let (before, now) = (self.notices.len(), self.now);
+        self.notices.retain(|n| n.until.is_none_or(|until| until > now));
+        if let Some(next) = self.notices.iter().filter_map(|n| n.until).reduce(f64::min) {
+            tx.wake_after(Duration::from_secs_f64(next - now + 0.01));
+        }
+        self.notices.len() != before
+    }
+
+    /// Reads an open log again every second while its game runs.
+    fn follow_log(&mut self, tx: &mut Tx) -> bool {
+        let Some(slug) = self.log.as_ref().and_then(|l| l.slug.clone()) else { return false };
+        if !self.is_running(&slug) {
+            return false;
+        }
+        let wait = self.log_due - self.now;
+        tx.wake_after(Duration::from_secs_f64(wait.max(0.0) + 0.01));
+        if wait > 0.0 {
+            return false;
+        }
+        self.log_due = self.now + 1.0;
+        let Some(text) = self.backend.as_ref().map(|b| b.runner().log(&slug)) else { return false };
+        let log = AnsiLog::parse(&text);
+        if text.is_empty() || log.plain_text() == self.log_text.plain_text() {
+            return false;
+        }
+        self.log_text = log;
         true
     }
 }
@@ -376,6 +491,8 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= s.handle(event);
     }
     changed |= s.update_backdrop(tx);
+    changed |= s.clear_old_news(tx);
+    changed |= s.follow_log(tx);
     if changed {
         tx.animated(); // What no input caused snaps otherwise.
     }
@@ -384,8 +501,14 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// The grid's keys, heard before the search field sees them. Anything else types into the search.
 fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.log.is_some() {
-        return false; // The dialog handles its own keys.
+    if s.log.is_some() || s.panel.is_some() {
+        return false; // Dialogs handle their own keys.
+    }
+    if ev.is_command('e') {
+        if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
+            s.open_game(&slug);
+        }
+        return true;
     }
     if ev.is_command('l') {
         s.open_relevant_log();
@@ -428,7 +551,7 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Typing with the focus elsewhere goes to the search.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Key::Text(text) = &ev.key else { return false };
-    if s.log.is_some() || tx.text_focused() || ev.mods.cmd || ev.mods.alt || ev.mods.logo || text.trim().is_empty() {
+    if s.log.is_some() || s.panel.is_some() || tx.text_focused() || ev.mods.cmd || ev.mods.alt || ev.mods.logo || text.trim().is_empty() {
         return false;
     }
     s.search.insert(text);
@@ -437,15 +560,15 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn app(paths: Paths, wingame: Runner) -> App<State> {
+fn app(launcher: Launcher, runner: Runner) -> App<State> {
     // `AppSpec::setup` can't capture, so the state carries what it needs until then.
-    thread_local!(static START: Cell<Option<(Paths, Runner)>> = const { Cell::new(None) });
-    START.set(Some((paths, wingame)));
+    thread_local!(static START: Cell<Option<(Launcher, Runner)>> = const { Cell::new(None) });
+    START.set(Some((launcher, runner)));
     let spec = AppSpec {
         min_size: Some((360.0, 320.0)),
         setup: Some(|s: &mut State, waker| {
-            if let Some((paths, wingame)) = START.take() {
-                s.start(paths, wingame, waker);
+            if let Some((launcher, runner)) = START.take() {
+                s.start(launcher, runner, waker);
             }
         }),
         poll: Some(poll),
@@ -464,11 +587,11 @@ fn app(paths: Paths, wingame: Runner) -> App<State> {
 }
 
 pub fn run() {
-    let paths = Paths::from_env();
-    let wingame = Runner::from_env(paths.clone());
+    let launcher = Launcher::from_env();
+    let runner = Runner::from_env(launcher.dirs.paths.clone());
     // Covers that scroll out stay on the GPU, so scrolling back uploads nothing.
     ImageCache::set_gpu_budget(Some(rune::GpuBudget { resident: 256 << 20, volatile: 0 }));
-    app(paths, wingame).run();
+    app(launcher, runner).run();
 }
 
 #[cfg(test)]
