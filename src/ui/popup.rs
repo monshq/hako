@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use rune::{
-    Align, App, AppSpec, Availability, ExclusiveZone, KeyPolicy, OutsideArea, OverlayHandle, OverlayInput, OverlayOptions,
+    Align, App, AppSpec, Availability, ExclusiveZone, KeyPolicy, OutsideArea, OutsideHoleFrame, OverlayHandle, OverlayInput, OverlayOptions,
     OverlaySpec, ScreenEdge, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, el,
 };
 
@@ -60,6 +60,8 @@ impl State {
             let (size, margin) = place(screen);
             surface.resize(size);
             surface.place(ScreenEdge::Top, margin);
+            // What hears clicks outside lies above the launcher, and would take the ones inside too.
+            surface.set_outside(Some(OutsideArea { holes: vec![[0.0, 0.0, size.0, size.1]], ..OutsideArea::default() }));
             surface.show();
             surface.request_keys();
         }
@@ -116,6 +118,7 @@ pub fn run(hidden: bool) -> Result<(), String> {
         .align(Align::Center)
         .exclusive_zone(ExclusiveZone::Ignore)
         .outside(format!("{NAME}-outside"), |s: &mut State, _, _| s.close_popup())
+        .outside_hole_frame(OutsideHoleFrame::Overlay)
         .setup(super::begin)
         .poll(super::poll)
         .on_key(super::on_key)
@@ -129,7 +132,6 @@ pub fn run(hidden: bool) -> Result<(), String> {
         // The game needs the graphics memory more.
         .release_gpu_when_hidden();
     let surface = app.overlay(spec, State { popup: Some(Popup::default()), ..State::new() });
-    surface.set_outside(Some(OutsideArea::default()));
     let itself = surface.clone();
     surface.update(move |s, tx| {
         s.popup = Some(Popup { surface: Some(itself), ..Popup::default() });
