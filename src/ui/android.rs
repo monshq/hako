@@ -57,8 +57,8 @@ pub(super) fn section(s: &State, width: f32, k: &Kit) -> Option<El> {
     }
     let button = |label: &str| Button::new(label).variant(ButtonVariant::Ghost);
     let (word, variant, about) = match &s.waydroid {
-        None => ("Stopped", BadgeVariant::Neutral, "Starts with the first game".to_owned()),
-        Some(status) if status.paused => ("Paused", BadgeVariant::Neutral, format!("{} · No app is open", facts(status))),
+        None => ("Stopped", BadgeVariant::Neutral, String::new()),
+        Some(status) if status.paused => ("Paused", BadgeVariant::Neutral, facts(status)),
         Some(status) => ("Running", BadgeVariant::Success, facts(status)),
     };
     let busy = s.jobs.contains(RESTARTING) || s.jobs.contains(STOPPING);

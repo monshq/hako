@@ -52,13 +52,14 @@ impl Doing {
         }
     }
 
+    /// What there is to say beside whether it runs.
     pub fn long(&self) -> String {
         match self {
-            Doing::Nothing => "Not playing; its page has the button to start it".into(),
+            Doing::Nothing => String::new(),
             Doing::Task(None) => "Running".into(),
             Doing::Task(Some(task)) => format!("Doing {task}"),
             Doing::Waiting { task, until } => format!("Waiting for {task} at {until}"),
-            Doing::NeedsYou { since } => format!("Gave up at {since} and needs you to look at the game"),
+            Doing::NeedsYou { since } => format!("Gave up at {since}"),
         }
     }
 }
