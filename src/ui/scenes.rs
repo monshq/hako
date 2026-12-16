@@ -2,14 +2,15 @@
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
 use super::{Load, Notice, State};
+use crate::filter::Category;
 use crate::library::{self, Paths};
 
 type Scene = (&'static str, fn(&mut State));
 
 pub(super) const SCENES: &[Scene] = &[
     ("grid", load),
-    ("hidden-shown", |s| {
-        s.show_hidden = true;
+    ("all", |s| {
+        s.category = Category::All;
         load(s);
     }),
     ("search", |s| search(s, "harbor")),

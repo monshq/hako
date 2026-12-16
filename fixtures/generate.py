@@ -13,20 +13,20 @@ ART = HERE / "cache/wingame/art"
 
 # name, categories, has art
 GAMES = [
-    ("Ashen Orchard", ["RPG"], True), ("Broken Compass", ["Adventure"], True),
-    ("Captain's Lantern", ["Puzzle", "Adventure"], True), ("Cinder & Salt", ["RPG"], True),
-    ("Copperline", ["Strategy"], True), ("Deep Field Courier", [], True),
-    ("Dustwake", ["Racing"], True), ("Echoes of the Ninth Tide: Definitive Edition", ["RPG"], True),
-    ("Fathom Street", ["Adventure"], False), ("Glasshouse Protocol", ["Puzzle"], True),
-    ("Harbor Lights", ["Strategy"], True), ("Hollow Meridian", ["RPG"], True),
-    ("Iron Harbor 2", ["Strategy"], True), ("Juniper Run", ["Racing"], True),
+    ("Ashen Orchard", [], True), ("Broken Compass", [], True),
+    ("Captain's Lantern", ["Puzzle"], True), ("Cinder & Salt", [], True),
+    ("Copperline", [], True), ("Deep Field Courier", [], True),
+    ("Dustwake", [], True), ("Echoes of the Ninth Tide: Definitive Edition", [], True),
+    ("Fathom Street", [], False), ("Glasshouse Protocol", ["Puzzle"], True),
+    ("Harbor Lights", [], True), ("Hollow Meridian", [], True),
+    ("Iron Harbor 2", [], True), ("Juniper Run", [], True),
     ("Kitefall", [], True), ("Lumen Drift", ["Puzzle"], True),
-    ("Moss & Mortar", ["Strategy"], False), ("Night Ferry", ["Adventure"], True),
-    ("Orbit Janitor", [], True), ("Paper Dynasty", ["Strategy"], True),
-    ("Quiet Machines", ["Puzzle"], True), ("Rookwood", ["Adventure"], True),
-    ("Static Bloom", ["Puzzle"], True), ("Tin Cathedral", ["RPG"], True),
-    ("Umbra Valley", [], True), ("Velvet Circuit", ["Racing"], True),
-    ("Wintermark", ["RPG"], True), ("星の渡し舟", ["Adventure"], False),
+    ("Moss & Mortar", [], False), ("Night Ferry", [], True),
+    ("Orbit Janitor", [], True), ("Paper Dynasty", [], True),
+    ("Quiet Machines", ["Puzzle"], True), ("Rookwood", [], True),
+    ("Static Bloom", ["Puzzle"], True), ("Tin Cathedral", [], True),
+    ("Umbra Valley", [], True), ("Velvet Circuit", [], True),
+    ("Wintermark", [], True), ("星の渡し舟", [], False),
     ("Harbor After Dark", ["Horror"], True), ("Secret Example", ["Horror", "Puzzle"], False),
 ]
 

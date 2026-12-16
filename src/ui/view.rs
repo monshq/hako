@@ -2,12 +2,12 @@
 
 use rune::{Align, Color, Cx, El, GrowthSpec, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, oklch, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, ScrollBar, SegmentedControl, Spinner, Switch,
-    TextInput, Toast, ToastRegion,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, ScrollBar, SegmentedControl, Spinner, TextInput,
+    Toast, ToastRegion,
 };
 
 use super::{Load, LogWindow, Notice, State};
-use crate::filter::{Category, HIDDEN_CATEGORY};
+use crate::filter::Category;
 use crate::library::Game;
 
 pub(super) const GRID: &str = "grid";
@@ -36,11 +36,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(log) = &s.log {
         log_dialog(s, log, cx.window_size(), &k, &mut layer);
     }
-    let mut page = col().w_full().h_full().child(header(s, width, &k));
-    if s.categories.len() > 1 {
-        page = page.child(categories(s, &k));
-    }
-    page = page.child(match &s.load {
+    let page = col().w_full().h_full().child(header(s, width, &k)).child(categories(s, &k)).child(match &s.load {
         Load::Loading => message(&k, Some(Spinner::new().build(&k)), "Loading games…", "", None),
         Load::Failed(error) => {
             let retry = Button::new("Try again").on_press(|s: &mut State| s.reload()).build(&k);
@@ -91,36 +87,16 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
             Button::new(label).variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.open_broken_configs()).build(k),
         );
     }
-    // Only games the grid may show count here, so a hidden one doesn't give itself away.
-    let filter = s.filter();
-    let running = s.library.games.iter().filter(|g| filter.allows(g) && s.is_running(&g.slug)).count();
+    // Running games of other categories don't give themselves away here.
+    let running = s.library.games.iter().filter(|g| s.category.contains(g) && s.is_running(&g.slug)).count();
     if running > 0 {
         bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k));
     }
-    // The neutral kit's "off" track is white on white in light mode.
-    let mut switch_kit = k.clone();
-    switch_kit.c.layer_04 = k.c.bg_base.mix(k.c.text_base, 0.25);
-    bar.child(
-        Switch::new(s.show_hidden)
-            .label("Show hidden")
-            .flat()
-            .on_toggle_tx(|s: &mut State, tx: &mut Tx| s.toggle_hidden(tx))
-            .build(&switch_kit)
-            .key("show-hidden")
-            .help(format!("Include games in the {HIDDEN_CATEGORY} category (Ctrl+H)")),
-    )
+    bar
 }
 
 fn categories(s: &State, k: &Kit) -> El {
-    let labels: Vec<&str> = s
-        .categories
-        .iter()
-        .map(|c| match c {
-            Category::All => "All",
-            Category::Named(name) => name,
-            Category::Uncategorized => "Uncategorized",
-        })
-        .collect();
+    let labels: Vec<&str> = s.categories.iter().map(Category::label).collect();
     let current = s.categories.iter().position(|c| *c == s.category);
     row().w_full().px(PAD).pb(12.0).child(
         SegmentedControl::new(&labels, current)
@@ -268,16 +244,23 @@ fn no_games(s: &State, k: &Kit) -> El {
     if s.library.games.is_empty() {
         return message(k, None, "No games yet", "Add some with “wingame scan” or “wingame add” in a terminal.", None);
     }
-    if s.search.text.trim().is_empty() {
-        let hint = format!("The rest are in the {HIDDEN_CATEGORY} category, which is hidden.");
-        return message(k, None, "No games to show", &hint, None);
+    let place = match &s.category {
+        Category::All => String::new(),
+        category => format!(" in {}", category.label()),
+    };
+    let query = s.search.text.trim();
+    if query.is_empty() {
+        return message(k, None, &format!("No games{place}"), "", None);
     }
     let clear = Button::new("Clear search").on_press(|s: &mut State, tx: &mut Tx| s.clear_search(tx)).build(k);
-    let hint = match &s.category {
-        Category::All => "",
-        _ => "Only the selected category was searched.",
-    };
-    message(k, None, &format!("No games match “{}”", s.search.text.trim()), hint, Some(clear))
+    let mut actions = row().gap(8.0).child(clear);
+    if s.category != Category::All {
+        let everywhere = Button::new("Search all categories")
+            .on_press(|s: &mut State, tx: &mut Tx| s.search_everywhere(tx))
+            .build(k);
+        actions = actions.child(everywhere);
+    }
+    message(k, None, &format!("No games match “{query}”{place}"), "", Some(actions))
 }
 
 fn message(k: &Kit, lead: Option<El>, title: &str, detail: &str, action: Option<El>) -> El {

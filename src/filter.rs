@@ -1,70 +1,69 @@
-//! Which games the grid shows: the hidden category, the category filter and the search.
+//! Which games the grid shows: the category and the search.
 
 use crate::library::Game;
 
-/// Games in this category stay out of the grid, the search and the category list until asked for.
-pub const HIDDEN_CATEGORY: &str = "Horror";
+/// What games without a category are in. A config may also name it.
+pub const GENERAL: &str = "General";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Category {
+    /// Games without a category. The default, so the others show only when asked for.
     #[default]
-    All,
+    General,
     Named(String),
-    Uncategorized,
+    All,
+}
+
+impl Category {
+    pub fn label(&self) -> &str {
+        match self {
+            Category::General => GENERAL,
+            Category::Named(name) => name,
+            Category::All => "All",
+        }
+    }
+
+    pub fn contains(&self, game: &Game) -> bool {
+        let named = |name: &str| game.categories.iter().any(|c| same(c, name));
+        match self {
+            Category::General => game.categories.is_empty() || named(GENERAL),
+            Category::Named(name) => named(name),
+            Category::All => true,
+        }
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// The categories to offer: General, each one that games name, then All.
+pub fn categories(games: &[Game]) -> Vec<Category> {
+    let mut names: Vec<&String> = games.iter().flat_map(|g| &g.categories).filter(|c| !same(c, GENERAL)).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| same(a, b));
+    let named = names.into_iter().cloned().map(Category::Named);
+    std::iter::once(Category::General).chain(named).chain([Category::All]).collect()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub query: String,
     pub category: Category,
-    pub show_hidden: bool,
-}
-
-pub fn is_hidden(game: &Game) -> bool {
-    in_category(game, HIDDEN_CATEGORY)
-}
-
-fn in_category(game: &Game, name: &str) -> bool {
-    game.categories.iter().any(|c| c.to_lowercase() == name.to_lowercase())
 }
 
 impl Filter {
-    /// Whether `game` may appear at all, whatever the search and category say.
-    pub fn allows(&self, game: &Game) -> bool {
-        self.show_hidden || !is_hidden(game)
-    }
-
     /// Indices into `games` to show: in their own order, or best match first while searching.
     pub fn apply(&self, games: &[Game]) -> Vec<usize> {
         let query = Query::new(&self.query);
         let mut hits: Vec<(u8, usize)> = games
             .iter()
             .enumerate()
-            .filter(|(_, g)| self.allows(g))
-            .filter(|(_, g)| match &self.category {
-                Category::All => true,
-                Category::Named(name) => in_category(g, name),
-                Category::Uncategorized => g.categories.is_empty(),
-            })
+            .filter(|(_, g)| self.category.contains(g))
             .filter_map(|(i, g)| Some((query.rank(&g.name)?, i)))
             .collect();
         hits.sort(); // Ties keep the library's order, since the index comes second.
         hits.into_iter().map(|(_, i)| i).collect()
-    }
-
-    /// The categories to offer: `All`, each one that allowed games use, then `Uncategorized` when
-    /// that differs from `All`. Just `All` means there's nothing to filter by.
-    pub fn categories(&self, games: &[Game]) -> Vec<Category> {
-        let allowed = || games.iter().filter(|g| self.allows(g));
-        let mut names: Vec<&String> = allowed().flat_map(|g| &g.categories).collect();
-        names.sort_by_key(|n| n.to_lowercase());
-        names.dedup_by_key(|n| n.to_lowercase());
-        let mut categories = vec![Category::All];
-        categories.extend(names.into_iter().cloned().map(Category::Named));
-        if categories.len() > 1 && allowed().any(|g| g.categories.is_empty()) {
-            categories.push(Category::Uncategorized);
-        }
-        categories
     }
 }
 
@@ -132,37 +131,36 @@ mod tests {
     }
 
     fn search(query: &str) -> Vec<String> {
-        names(&Filter { query: query.into(), ..Filter::default() })
+        names(&Filter { query: query.into(), category: Category::All })
+    }
+
+    fn in_category(name: &str) -> Filter {
+        Filter { category: Category::Named(name.into()), ..Filter::default() }
     }
 
     #[test]
-    fn hidden_games_need_the_toggle_even_in_search_and_their_category() {
-        assert_eq!(names(&Filter::default()).len(), 5);
-        assert!(search("night").is_empty());
-        let category = Category::Named("Horror".into());
-        assert!(names(&Filter { category: category.clone(), ..Filter::default() }).is_empty());
-        assert_eq!(names(&Filter { category, show_hidden: true, ..Filter::default() }), ["Night Harbor"]);
-        assert_eq!(names(&Filter { query: "night".into(), show_hidden: true, ..Filter::default() }), ["Night Harbor"]);
+    fn other_categories_stay_out_of_the_default_one_even_in_search() {
+        assert_eq!(names(&Filter::default()), ["Moss & Mortar", "Ёлка"]);
+        assert!(names(&Filter { query: "night".into(), ..Filter::default() }).is_empty());
+        assert_eq!(search("night"), ["Night Harbor"], "All includes every category");
+        assert_eq!(names(&in_category("Horror")), ["Night Harbor"], "whatever the case");
     }
 
     #[test]
-    fn the_category_list_reveals_hidden_ones_only_with_the_toggle() {
-        let named = |n: &str| Category::Named(n.into());
-        let mut filter = Filter::default();
-        assert_eq!(
-            filter.categories(&library()),
-            [Category::All, named("Co-op"), named("Puzzle"), named("Strategy"), Category::Uncategorized]
-        );
-        filter.show_hidden = true;
-        assert!(filter.categories(&library()).contains(&named("horror")));
-        assert_eq!(filter.categories(&[game("Solo", &[])]), [Category::All]);
+    fn the_list_is_general_then_each_name_once_then_all() {
+        let mut games = library();
+        games.push(game("Plain", &["general", "puzzle"]));
+        let list = categories(&games);
+        let labels: Vec<_> = list.iter().map(Category::label).collect();
+        assert_eq!(labels, ["General", "Co-op", "horror", "Puzzle", "Strategy", "All"]);
+        assert!(Category::General.contains(&games[6]), "a config can name General itself");
+        assert_eq!(categories(&[]), [Category::General, Category::All]);
     }
 
     #[test]
     fn category_and_search_combine() {
-        let filter = Filter { query: "harbor".into(), category: Category::Named("puzzle".into()), ..Filter::default() };
-        assert_eq!(names(&filter), ["Harbor Lights"]);
-        assert_eq!(names(&Filter { category: Category::Uncategorized, ..Filter::default() }), ["Moss & Mortar", "Ёлка"]);
+        assert_eq!(names(&Filter { query: "lights".into(), ..in_category("puzzle") }), ["Harbor Lights"]);
+        assert!(names(&Filter { query: "iron".into(), ..in_category("puzzle") }).is_empty());
     }
 
     #[test]
@@ -171,14 +169,14 @@ mod tests {
         assert_eq!(search("mortar moss"), ["Moss & Mortar"]);
         assert_eq!(search("ironharbor"), ["Iron Harbor 2"]);
         assert_eq!(search("ёл"), ["Ёлка"]);
-        assert_eq!(search("  ").len(), 5);
+        assert_eq!(search("  ").len(), 6);
         assert!(search("harbor zzz").is_empty());
     }
 
     #[test]
     fn better_matches_come_first() {
-        assert_eq!(search("harbor"), ["Harbor Lights", "Iron Harbor 2"]);
+        assert_eq!(search("harbor"), ["Harbor Lights", "Iron Harbor 2", "Night Harbor"]);
         // "or" starts no word here, so every game with it inside ties and keeps the library's order.
-        assert_eq!(search("rbor"), ["Iron Harbor 2", "Harbor Lights"]);
+        assert_eq!(search("rbor"), ["Iron Harbor 2", "Night Harbor", "Harbor Lights"]);
     }
 }

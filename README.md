@@ -25,12 +25,15 @@ The window's app id, for niri rules, is `gameui`.
 | Arrows, Page Up/Down, Home, End | Move the selection |
 | Enter | Launches the selected game |
 | Escape | Clears the search, or closes the log |
-| Ctrl+H | Shows or hides games in the "Horror" category (hidden at every start) |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next, previous category |
 | Ctrl+L | Opens the log of the latest failure, else of the selected game |
 | Ctrl+R | Reloads the configs; switching back to the window does too |
-| Tab | Moves to the categories, the switch and notices |
+| Tab | Moves to the categories and notices |
 
 With the mouse: click selects, double click or the play button on a cover launches.
+
+The window opens on "General": games without a category. The others, and "All", are one step away,
+and the search covers the selected one.
 
 Games run in their own session, so they survive closing the app. Ones started elsewhere, such as in
 a terminal, also show as running; that comes from `/proc`, checked every 3 seconds.
@@ -51,7 +54,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 ```
 
 - `src/library.rs` evaluates the configs with bash and finds art.
-- `src/filter.rs` decides what the grid shows: hidden category, category filter, search.
+- `src/filter.rs` decides what the grid shows: the category and the search.
 - `src/process.rs` launches games, sees which ones run, and reads logs.
 - `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is how it looks.
 

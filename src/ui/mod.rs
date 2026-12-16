@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
 use rune_kit::AnsiLog;
 
-use crate::filter::{Category, Filter};
+use crate::filter::{self, Category, Filter};
 use crate::library::{Cover, Game, Library, Paths};
 use crate::process::{Exit, Wingame};
 use backend::{Backend, Event};
@@ -29,7 +29,6 @@ pub struct State {
     load: Load,
     search: TextEdit,
     category: Category,
-    show_hidden: bool,
     /// The grid: indices into `library.games`, and the one selected.
     visible: Vec<usize>,
     selected: usize,
@@ -80,11 +79,10 @@ impl State {
             library: Library::default(),
             load: Load::Loading,
             search,
-            category: Category::All,
-            show_hidden: false,
+            category: Category::default(),
             visible: Vec::new(),
             selected: 0,
-            categories: vec![Category::All],
+            categories: filter::categories(&[]),
             columns: Cell::new(1),
             launched: BTreeSet::new(),
             running: BTreeSet::new(),
@@ -115,18 +113,13 @@ impl State {
         self.notices.iter().any(|n| n.failed && n.slug == slug)
     }
 
-    fn filter(&self) -> Filter {
-        Filter { query: self.search.text.clone(), category: self.category.clone(), show_hidden: self.show_hidden }
-    }
-
     /// Recomputes the grid after the library or the filter changed, and loads the covers it needs.
     fn refilter(&mut self) {
-        let mut filter = self.filter();
-        self.categories = filter.categories(&self.library.games);
+        self.categories = filter::categories(&self.library.games);
         if !self.categories.contains(&self.category) {
-            self.category = Category::All;
-            filter.category = Category::All;
+            self.category = Category::default();
         }
+        let filter = Filter { query: self.search.text.clone(), category: self.category.clone() };
         self.visible = filter.apply(&self.library.games);
         self.selected = self.selected.min(self.visible.len().saturating_sub(1));
         self.load_covers();
@@ -190,8 +183,15 @@ impl State {
         }
     }
 
-    fn toggle_hidden(&mut self, tx: &mut Tx) {
-        self.show_hidden = !self.show_hidden;
+    /// Moves `step` categories along, wrapping around.
+    fn cycle_category(&mut self, step: isize, tx: &mut Tx) {
+        let current = self.categories.iter().position(|c| *c == self.category).unwrap_or(0) as isize;
+        self.set_category((current + step).rem_euclid(self.categories.len() as isize) as usize, tx);
+    }
+
+    /// Keeps the search and looks in every category.
+    fn search_everywhere(&mut self, tx: &mut Tx) {
+        self.category = Category::All;
         self.filter_changed(tx);
     }
 
@@ -311,15 +311,15 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.open_relevant_log();
         return true;
     }
-    if ev.is_command('h') {
-        s.toggle_hidden(tx);
+    if ev.key == Key::Tab && ev.mods.ctrl {
+        s.cycle_category(if ev.mods.shift { -1 } else { 1 }, tx);
         return true;
     }
     if ev.is_command('r') {
         s.reload();
         return true;
     }
-    // Tab can move focus to the switch, the categories or a notice, which use these keys too.
+    // Tab can move focus to the categories or a notice, which use these keys too.
     let on_control = tx.focused().is_some() && !tx.text_focused();
     if ev.mods != Default::default() || on_control {
         return false;

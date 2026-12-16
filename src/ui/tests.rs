@@ -63,12 +63,12 @@ fn covers_appear_once_decoded_without_any_input() {
 #[test]
 fn typing_searches_at_once_and_escape_clears() {
     let mut w = Window::open();
-    assert_eq!(w.rt.state.visible.len(), 28);
+    assert_eq!(w.rt.state.visible.len(), 23);
     w.type_text("harbor");
     assert_eq!(w.rt.state.visible.len(), 2);
     assert_eq!(w.selected(), "harbor-lights");
     w.key(Key::Escape);
-    assert_eq!((w.rt.state.search.text.as_str(), w.rt.state.visible.len()), ("", 28));
+    assert_eq!((w.rt.state.search.text.as_str(), w.rt.state.visible.len()), ("", 23));
 }
 
 #[test]
@@ -85,14 +85,14 @@ fn arrows_move_by_cell_and_row_and_stop_at_the_ends() {
     w.key(Key::Up);
     assert_eq!(w.rt.state.selected, 1);
     w.key(Key::End);
-    assert_eq!(w.rt.state.selected, 27);
+    assert_eq!(w.rt.state.selected, 22);
     w.key(Key::Down);
     w.key(Key::Right);
-    assert_eq!(w.rt.state.selected, 27);
-    // 28 games leave 4 in the last row; from above its empty end, Down lands on the last game.
-    w.rt.state.selected = 23;
+    assert_eq!(w.rt.state.selected, 22);
+    // 23 games leave 5 in the last row; from above its empty end, Down lands on the last game.
+    w.rt.state.selected = 17;
     w.key(Key::Down);
-    assert_eq!(w.rt.state.selected, 27);
+    assert_eq!(w.rt.state.selected, 22);
     for _ in 0..120 {
         w.rt.frame(1.0 / 60.0);
     }
@@ -101,13 +101,19 @@ fn arrows_move_by_cell_and_row_and_stop_at_the_ends() {
 }
 
 #[test]
-fn hidden_games_appear_only_with_the_toggle() {
+fn other_categories_take_a_deliberate_step() {
     let mut w = Window::open();
     w.type_text("harbor after");
     assert!(w.rt.state.visible.is_empty());
-    w.rt.key(KeyEvent { key: Key::Command('h'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
+    let tab = |shift| KeyEvent { key: Key::Tab, mods: Mods { ctrl: true, shift, ..Mods::default() } };
+    w.rt.key(tab(false));
     w.rt.frame(1.0 / 60.0);
-    assert_eq!(w.selected(), "harbor-after-dark");
+    assert_eq!((w.rt.state.category.label(), w.selected()), ("Horror", "harbor-after-dark"));
+    w.rt.key(tab(true));
+    w.rt.frame(1.0 / 60.0);
+    w.rt.key(tab(true));
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!((w.rt.state.category.label(), w.selected()), ("All", "harbor-after-dark"), "wraps around");
 }
 
 #[test]
