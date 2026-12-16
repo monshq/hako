@@ -4,10 +4,6 @@ A launcher for Windows games (through umu and GE-Proton) and native ones, writte
 [Rune](https://github.com/anomalyco/rune). One program is both the window and a set of terminal
 commands.
 
-It grew out of the `wingame` script and still uses its files, so both work side by side: one bash
-config per game in `~/.config/wingame/*.conf`, and covers and logs in `~/.cache/wingame`. It calls
-neither `wingame` nor Lutris.
-
 ## Build and run
 
 Needs a Rust toolchain (1.99), a C compiler, `bash`, `setsid` (util-linux) and Vulkan drivers. To run
