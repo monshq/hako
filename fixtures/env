@@ -1,0 +1,2 @@
+# Source this (bash or zsh, from the repository root) to point the app at the made-up library.
+export XDG_CONFIG_HOME=$PWD/fixtures/config XDG_CACHE_HOME=$PWD/fixtures/cache GAMEUI_WINGAME=$PWD/fixtures/bin/wingame

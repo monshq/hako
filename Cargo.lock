@@ -585,6 +585,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stands in for wingame when trying the app on these fixtures: "runs" games without any game.
+# broken-compass fails before it starts, static-bloom crashes, the rest run for a minute.
+set -euo pipefail
+[[ ${1:-} == run && -n ${2:-} ]] || { echo "fake wingame: only run <slug>" >&2; exit 1; }
+slug=$2
+fixtures=$(dirname "$(realpath "$0")")/..
+log=$fixtures/cache/wingame/$slug.log
+case $slug in
+    broken-compass) echo "wingame: no GE-Proton in ~/.local/share/Steam/compatibilitytools.d" >&2; exit 1 ;;
+    static-bloom) printf '== %s\nerr:module:import_dll Library d3dx9_43.dll not found\n' "$slug" >"$log"; exit 53 ;;
+esac
+source "$fixtures/config/wingame/$slug.conf"
+echo "== $slug via fake Proton" >"$log"
+export WINEPREFIX=/fixtures/prefixes/$slug
+exec -a "$EXE" sleep "${FAKE_GAME_SECONDS:-60}" >>"$log" 2>&1

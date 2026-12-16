@@ -1,0 +1,166 @@
+//! Drives the whole app headless on `fixtures/`, with the fake wingame there.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use rune::{Env, Mods, Runtime};
+
+use super::*;
+
+struct Window {
+    rt: Runtime<State>,
+    _dir: tempfile::TempDir,
+}
+
+impl Window {
+    fn open() -> Window {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
+        let wingame = Wingame::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
+        let mut window =
+            Window { rt: app(paths, wingame).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
+        window.until(|s| s.load == Load::Ready);
+        window
+    }
+
+    fn until(&mut self, done: impl Fn(&State) -> bool) {
+        let start = Instant::now();
+        while !done(&self.rt.state) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            self.rt.frame(1.0 / 60.0);
+        }
+        self.rt.frame(1.0 / 60.0);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.rt.key(KeyEvent::from(key));
+        self.rt.frame(1.0 / 60.0);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        text.chars().for_each(|c| self.key(Key::Text(c.to_string())));
+    }
+
+    fn selected(&self) -> &str {
+        self.rt.state.selected_game().map_or("", |g| &g.slug)
+    }
+}
+
+#[test]
+fn typing_searches_at_once_and_escape_clears() {
+    let mut w = Window::open();
+    assert_eq!(w.rt.state.visible.len(), 28);
+    w.type_text("harbor");
+    assert_eq!(w.rt.state.visible.len(), 2);
+    assert_eq!(w.selected(), "harbor-lights");
+    w.key(Key::Escape);
+    assert_eq!((w.rt.state.search.text.as_str(), w.rt.state.visible.len()), ("", 28));
+}
+
+#[test]
+fn arrows_move_by_cell_and_row_and_stop_at_the_ends() {
+    let mut w = Window::open();
+    let columns = w.rt.state.columns.get();
+    assert_eq!(columns, 6);
+    w.key(Key::Left);
+    w.key(Key::Up);
+    assert_eq!(w.rt.state.selected, 0);
+    w.key(Key::Right);
+    w.key(Key::Down);
+    assert_eq!(w.rt.state.selected, columns + 1);
+    w.key(Key::Up);
+    assert_eq!(w.rt.state.selected, 1);
+    w.key(Key::End);
+    assert_eq!(w.rt.state.selected, 27);
+    w.key(Key::Down);
+    w.key(Key::Right);
+    assert_eq!(w.rt.state.selected, 27);
+    // 28 games leave 4 in the last row; from above its empty end, Down lands on the last game.
+    w.rt.state.selected = 23;
+    w.key(Key::Down);
+    assert_eq!(w.rt.state.selected, 27);
+    for _ in 0..120 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    let (_, y) = w.rt.find(&format!("game-{}", w.selected())).expect("the selection scrolled into view");
+    assert!((0.0..800.0).contains(&y), "{y}");
+}
+
+#[test]
+fn hidden_games_appear_only_with_the_toggle() {
+    let mut w = Window::open();
+    w.type_text("harbor after");
+    assert!(w.rt.state.visible.is_empty());
+    w.rt.key(KeyEvent { key: Key::Command('h'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!(w.selected(), "harbor-after-dark");
+}
+
+#[test]
+fn a_failed_launch_shows_a_notice_and_its_log() {
+    let mut w = Window::open();
+    w.type_text("broken compass");
+    w.key(Key::Enter);
+    w.until(|s| !s.notices.is_empty());
+    let s = &w.rt.state;
+    assert_eq!(s.notices[0].title, "Broken Compass failed to start");
+    assert!(s.notices[0].failed && s.has_failed("broken-compass") && !s.is_running("broken-compass"));
+    w.rt.key(KeyEvent { key: Key::Command('l'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.state.log_text.plain_text().contains("no GE-Proton"));
+    w.key(Key::Escape);
+    assert!(w.rt.state.log.is_none(), "Escape closes the log");
+    assert_eq!(w.rt.state.search.text, "broken compass", "and leaves the search alone");
+}
+
+#[test]
+fn clicks_select_and_double_clicks_launch() {
+    let mut w = Window::open();
+    let (x, y) = w.rt.find("game-cinder-salt").unwrap();
+    let click = |w: &mut Window| {
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.rt.frame(1.0 / 60.0);
+    };
+    // Where the real launch would start: nothing runs here, only the request is checked.
+    w.rt.state.backend = None;
+    w.rt.state.running.insert("cinder-salt".into());
+    click(&mut w);
+    assert_eq!(w.selected(), "cinder-salt");
+    assert!(w.rt.state.notices.is_empty());
+    click(&mut w);
+    assert_eq!(w.rt.state.notices[0].title, "Cinder & Salt is already running");
+    w.type_text("k");
+    assert_eq!(w.rt.state.search.text, "k", "the search keeps the focus");
+}
+
+#[test]
+fn a_running_game_is_seen_and_outlives_the_window() {
+    let mut w = Window::open();
+    w.type_text("kitefall");
+    w.key(Key::Enter);
+    assert!(w.rt.state.is_running("kitefall"), "shown as running from the first moment");
+    let pid = |_: &State| pid_of("/games/Kitefall/Game.exe");
+    w.until(|s| pid(s).is_some());
+    let pid = pid(&w.rt.state).unwrap();
+    // A process of its own session gets no Ctrl+C or hangup meant for this one.
+    let session = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let session = session.rsplit(')').next().unwrap().split_whitespace().nth(3).unwrap().to_owned();
+    assert_eq!(session, pid);
+    drop(w);
+
+    let mut reopened = Window::open();
+    reopened.until(|s| s.running.contains("kitefall"));
+    assert!(reopened.rt.state.launched.is_empty(), "found by looking, not by having started it");
+    std::process::Command::new("kill").arg(&pid).status().unwrap();
+    reopened.until(|s| !s.is_running("kitefall"));
+}
+
+fn pid_of(program: &str) -> Option<String> {
+    std::fs::read_dir("/proc").unwrap().flatten().find_map(|dir| {
+        let cmdline = std::fs::read(dir.path().join("cmdline")).ok()?;
+        cmdline.starts_with(format!("{program}\0").as_bytes()).then(|| dir.file_name().into_string().unwrap())
+    })
+}

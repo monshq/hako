@@ -1,0 +1,70 @@
+//! States for headless snapshots (`--scene NAME`). They load whatever library the environment
+//! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
+
+use super::{Load, Notice, State};
+use crate::library::{self, Paths};
+
+type Scene = (&'static str, fn(&mut State));
+
+pub(super) const SCENES: &[Scene] = &[
+    ("grid", load),
+    ("hidden-shown", |s| {
+        s.show_hidden = true;
+        load(s);
+    }),
+    ("search", |s| search(s, "harbor")),
+    ("no-results", |s| search(s, "zzzz")),
+    ("running", |s| {
+        load(s);
+        s.running.extend(s.visible.iter().take(2).map(|&i| s.library.games[i].slug.clone()));
+    }),
+    ("failed", failed),
+    ("failed-log", |s| {
+        failed(s);
+        s.log = Some(super::LogWindow {
+            title: format!("{} log", s.library.games[s.visible[0]].name),
+            path: Some("/tmp/example.log".into()),
+        });
+        s.log_text = rune_kit::AnsiLog::parse(&SAMPLE_LOG.repeat(8));
+    }),
+    ("load-failed", |s| {
+        s.frozen = true;
+        s.load = Load::Failed("~/.config/wingame: No such file or directory".into());
+    }),
+];
+
+const SAMPLE_LOG: &str = "\
+== 2026-01-01T20:15:00+01:00 Example via GE-Proton10-1
+INFO: umu-launcher version 1.2.9
+\u{1b}[33mwarn:\u{1b}[0m  DXVK: No adapters found
+err:module:import_dll Library d3dx9_43.dll not found
+\u{1b}[31mwine: failed to open \"Example.exe\": c0000135\u{1b}[0m
+";
+
+fn load(s: &mut State) {
+    s.frozen = true;
+    s.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+    match library::load(&Paths::from_env()) {
+        Ok(library) => s.set_library(library),
+        Err(e) => s.load = Load::Failed(e.to_string()),
+    }
+    for (_, image) in s.covers.values() {
+        image.wait().ok(); // Snapshots can't wait for the decoder.
+    }
+}
+
+fn search(s: &mut State, query: &str) {
+    s.search.insert(query);
+    load(s);
+}
+
+fn failed(s: &mut State) {
+    load(s);
+    let Some(game) = s.selected_game() else { return };
+    s.notices.push(Notice {
+        slug: game.slug.clone(),
+        title: format!("{} failed to start", game.name),
+        detail: "wingame: no GE-Proton in ~/.local/share/Steam/compatibilitytools.d".into(),
+        failed: true,
+    });
+}

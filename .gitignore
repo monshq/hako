@@ -1,2 +1,6 @@
 /target
 /snaps
+# Drivers and Rune put their own caches beside the made-up library's.
+/fixtures/cache/*
+!/fixtures/cache/wingame
+/fixtures/cache/wingame/*.log

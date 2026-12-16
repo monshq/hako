@@ -1,0 +1,380 @@
+//! The window: its state, what input does to it, and how it starts.
+
+mod backend;
+mod scenes;
+mod view;
+
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, SurfaceFit, TextEdit, Tx, Waker};
+use rune_kit::AnsiLog;
+
+use crate::filter::{Category, Filter};
+use crate::library::{Cover, Game, Library, Paths};
+use crate::process::{Exit, Wingame};
+use backend::{Backend, Event};
+
+/// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
+const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
+
+pub struct State {
+    backend: Option<Backend>,
+    images: Option<ImageCache>,
+    covers: HashMap<String, (Cover, Image)>,
+    library: Library,
+    load: Load,
+    search: TextEdit,
+    category: Category,
+    show_hidden: bool,
+    /// The grid: indices into `library.games`, and the one selected.
+    visible: Vec<usize>,
+    selected: usize,
+    categories: Vec<Category>,
+    /// How many columns the last view laid out; Up and Down move by it.
+    columns: Cell<usize>,
+    /// Started here and not over yet.
+    launched: BTreeSet<String>,
+    /// Seen running, however started.
+    running: BTreeSet<String>,
+    /// Newest last, one per game.
+    notices: Vec<Notice>,
+    log: Option<LogWindow>,
+    log_text: AnsiLog,
+    /// A snapshot scene set the state up: leave it as it is.
+    frozen: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Load {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+struct Notice {
+    slug: String,
+    title: String,
+    detail: String,
+    failed: bool,
+}
+
+struct LogWindow {
+    title: String,
+    /// The file behind it, for opening in another app.
+    path: Option<PathBuf>,
+}
+
+impl State {
+    fn new() -> State {
+        let mut search = TextEdit::new("");
+        search.focused = true;
+        State {
+            backend: None,
+            images: None,
+            covers: HashMap::new(),
+            library: Library::default(),
+            load: Load::Loading,
+            search,
+            category: Category::All,
+            show_hidden: false,
+            visible: Vec::new(),
+            selected: 0,
+            categories: vec![Category::All],
+            columns: Cell::new(1),
+            launched: BTreeSet::new(),
+            running: BTreeSet::new(),
+            notices: Vec::new(),
+            log: None,
+            log_text: AnsiLog::new(),
+            frozen: false,
+        }
+    }
+
+    fn start(&mut self, paths: Paths, wingame: Wingame, waker: Waker) {
+        if self.frozen {
+            return;
+        }
+        self.images = Some(ImageCache::new(waker.clone()));
+        self.backend = Some(Backend::start(paths, wingame, waker));
+    }
+
+    fn selected_game(&self) -> Option<&Game> {
+        self.visible.get(self.selected).map(|&i| &self.library.games[i])
+    }
+
+    fn is_running(&self, slug: &str) -> bool {
+        self.launched.contains(slug) || self.running.contains(slug)
+    }
+
+    fn has_failed(&self, slug: &str) -> bool {
+        self.notices.iter().any(|n| n.failed && n.slug == slug)
+    }
+
+    fn filter(&self) -> Filter {
+        Filter { query: self.search.text.clone(), category: self.category.clone(), show_hidden: self.show_hidden }
+    }
+
+    /// Recomputes the grid after the library or the filter changed, and loads the covers it needs.
+    fn refilter(&mut self) {
+        let mut filter = self.filter();
+        self.categories = filter.categories(&self.library.games);
+        if !self.categories.contains(&self.category) {
+            self.category = Category::All;
+            filter.category = Category::All;
+        }
+        self.visible = filter.apply(&self.library.games);
+        self.selected = self.selected.min(self.visible.len().saturating_sub(1));
+        self.load_covers();
+    }
+
+    /// Starts decoding covers of games in the grid; decoding happens off the UI thread.
+    fn load_covers(&mut self) {
+        let Some(images) = &self.images else { return };
+        for &i in &self.visible {
+            let Game { slug, cover: Some(cover), .. } = &self.library.games[i] else { continue };
+            if self.covers.get(slug).is_some_and(|(loaded, _)| loaded == cover) {
+                continue;
+            }
+            if let Some((_, old)) = self.covers.remove(slug) {
+                images.evict(old.id()); // Same path, new picture: the cache would return the old one.
+            }
+            let image = images.file_resized(&cover.path, COVER_DECODE, 2.0, SurfaceFit::Fill);
+            self.covers.insert(slug.clone(), (cover.clone(), image));
+        }
+    }
+
+    fn cover(&self, slug: &str) -> Option<&Image> {
+        self.covers.get(slug).map(|(_, image)| image).filter(|i| i.is_ready())
+    }
+
+    fn set_library(&mut self, library: Library) {
+        let selected = self.selected_game().map(|g| g.slug.clone());
+        self.covers.retain(|slug, _| library.get(slug).is_some_and(|g| g.cover.is_some()));
+        self.library = library;
+        self.load = Load::Ready;
+        self.refilter();
+        let same = |&i: &usize| Some(&self.library.games[i].slug) == selected.as_ref();
+        self.selected = self.visible.iter().position(same).unwrap_or(self.selected);
+    }
+
+    fn filter_changed(&mut self, tx: &mut Tx) {
+        self.selected = 0;
+        self.refilter();
+        tx.instant();
+        tx.scroll_to_instant(view::GRID, 0.0, 0.0);
+    }
+
+    fn clear_search(&mut self, tx: &mut Tx) {
+        self.search.clear();
+        self.filter_changed(tx);
+    }
+
+    fn set_category(&mut self, index: usize, tx: &mut Tx) {
+        if let Some(category) = self.categories.get(index) {
+            self.category = category.clone();
+            self.filter_changed(tx);
+        }
+    }
+
+    fn toggle_hidden(&mut self, tx: &mut Tx) {
+        self.show_hidden = !self.show_hidden;
+        self.filter_changed(tx);
+    }
+
+    fn select(&mut self, index: usize, tx: &mut Tx) {
+        if self.visible.is_empty() {
+            return;
+        }
+        self.selected = index.min(self.visible.len() - 1);
+        tx.scroll_into_view_in(view::GRID, view::row_key(self.selected / self.columns.get()));
+    }
+
+    fn select_slug(&mut self, slug: &str) {
+        if let Some(i) = self.visible.iter().position(|&i| self.library.games[i].slug == slug) {
+            self.selected = i;
+        }
+    }
+
+    fn launch(&mut self, slug: &str) {
+        let Some(name) = self.library.get(slug).map(|g| g.name.clone()) else { return };
+        self.notices.retain(|n| n.slug != slug);
+        if self.is_running(slug) {
+            self.notices.push(Notice {
+                slug: slug.to_owned(),
+                title: format!("{name} is already running"),
+                detail: String::new(),
+                failed: false,
+            });
+            return;
+        }
+        if let Some(backend) = &self.backend {
+            self.launched.insert(slug.to_owned());
+            backend.launch(slug);
+        }
+    }
+
+    fn launch_selected(&mut self) {
+        if let Some(slug) = self.selected_game().map(|g| g.slug.clone()) {
+            self.launch(&slug);
+        }
+    }
+
+    fn exited(&mut self, slug: String, exit: Exit) {
+        self.launched.remove(&slug);
+        self.running.remove(&slug); // The watcher puts it back if something of it still runs.
+        self.notices.retain(|n| n.slug != slug);
+        if let Exit::Failed { title, reason } = exit {
+            let name = self.library.get(&slug).map_or(slug.as_str(), |g| &g.name);
+            self.notices.push(Notice { title: format!("{name} {title}"), slug, detail: reason, failed: true });
+        }
+    }
+
+    fn dismiss(&mut self, slug: &str) {
+        self.notices.retain(|n| n.slug != slug);
+    }
+
+    fn open_log(&mut self, slug: &str) {
+        let Some(wingame) = self.backend.as_ref().map(Backend::wingame) else { return };
+        let name = self.library.get(slug).map_or(slug, |g| &g.name);
+        let text = wingame.log(slug);
+        let text = if text.trim().is_empty() { "Nothing logged yet." } else { &text };
+        let path = Some(wingame.log_path(slug)).filter(|p| p.is_file());
+        self.log = Some(LogWindow { title: format!("{name} log"), path });
+        self.log_text = AnsiLog::parse(text);
+    }
+
+    /// The log people want most: the latest failure's, else the selected game's.
+    fn open_relevant_log(&mut self) {
+        let failed = self.notices.iter().rev().find(|n| n.failed).map(|n| n.slug.clone());
+        if let Some(slug) = failed.or_else(|| self.selected_game().map(|g| g.slug.clone())) {
+            self.open_log(&slug);
+        }
+    }
+
+    fn open_broken_configs(&mut self) {
+        let mut text = String::from("wingame can't load these configs either:\n");
+        for broken in &self.library.broken {
+            text.push_str(&format!("\n{}.conf\n{}\n", broken.slug, broken.error));
+        }
+        self.log = Some(LogWindow { title: "Unreadable configs".into(), path: None });
+        self.log_text = AnsiLog::parse(&text);
+    }
+
+    fn reload(&mut self) {
+        if let Some(backend) = &self.backend {
+            backend.reload();
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Loaded(Ok(library)) if self.load == Load::Ready && library == self.library => return false,
+            Event::Loaded(Ok(library)) => self.set_library(library),
+            // A failed reload keeps the games already shown.
+            Event::Loaded(Err(_)) if self.load == Load::Ready => return false,
+            Event::Loaded(Err(e)) => self.load = Load::Failed(e),
+            Event::Running(running) => self.running = running,
+            Event::Exited { slug, exit } => self.exited(slug, exit),
+        }
+        true
+    }
+}
+
+fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+    let mut changed = false;
+    while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
+        changed |= s.handle(event);
+    }
+    changed
+}
+
+/// The grid's keys, heard before the search field sees them. Anything else types into the search.
+fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.log.is_some() {
+        return false; // The dialog handles its own keys.
+    }
+    if ev.is_command('l') {
+        s.open_relevant_log();
+        return true;
+    }
+    if ev.is_command('h') {
+        s.toggle_hidden(tx);
+        return true;
+    }
+    if ev.is_command('r') {
+        s.reload();
+        return true;
+    }
+    // Tab can move focus to the switch, the categories or a notice, which use these keys too.
+    let on_control = tx.focused().is_some() && !tx.text_focused();
+    if ev.mods != Default::default() || on_control {
+        return false;
+    }
+    let columns = s.columns.get();
+    let page = columns * 3;
+    let last = s.visible.len().saturating_sub(1);
+    match ev.key {
+        Key::Left => s.select(s.selected.saturating_sub(1), tx),
+        Key::Right => s.select(s.selected + 1, tx),
+        Key::Up if s.selected >= columns => s.select(s.selected - columns, tx),
+        // From the last full row, Down reaches the row below even when it's shorter.
+        Key::Down if s.selected / columns < last / columns => s.select(s.selected + columns, tx),
+        Key::Up | Key::Down => {}
+        Key::PageUp => s.select(s.selected.saturating_sub(page), tx),
+        Key::PageDown => s.select(s.selected + page, tx),
+        Key::Home => s.select(0, tx),
+        Key::End => s.select(last, tx),
+        Key::Enter => s.launch_selected(),
+        Key::Escape => s.clear_search(tx),
+        _ => return false,
+    }
+    true
+}
+
+/// Typing with the focus elsewhere goes to the search.
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Key::Text(text) = &ev.key else { return false };
+    if s.log.is_some() || tx.text_focused() || ev.mods.cmd || ev.mods.alt || ev.mods.logo || text.trim().is_empty() {
+        return false;
+    }
+    s.search.insert(text);
+    tx.focus(view::SEARCH, false);
+    s.filter_changed(tx);
+    true
+}
+
+fn app(paths: Paths, wingame: Wingame) -> App<State> {
+    // `AppSpec::setup` can't capture, so the state carries what it needs until then.
+    thread_local!(static START: Cell<Option<(Paths, Wingame)>> = const { Cell::new(None) });
+    START.set(Some((paths, wingame)));
+    let spec = AppSpec {
+        min_size: Some((360.0, 320.0)),
+        setup: Some(|s: &mut State, waker| {
+            if let Some((paths, wingame)) = START.take() {
+                s.start(paths, wingame, waker);
+            }
+        }),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        scenes: scenes::SCENES,
+        ..AppSpec::new("Games", (1180.0, 800.0), State::new, view::view)
+    };
+    App::new(spec)
+        .app_id("gameui")
+        .on_key_capture(on_key_capture)
+        // Configs change in the terminal, so coming back is when to look.
+        .on_focus(|s, focused, _| if focused { s.reload() })
+}
+
+pub fn run() {
+    let paths = Paths::from_env();
+    let wingame = Wingame::from_env(paths.clone());
+    // Covers that scroll out stay on the GPU, so scrolling back uploads nothing.
+    ImageCache::set_gpu_budget(Some(rune::GpuBudget { resident: 256 << 20, volatile: 0 }));
+    app(paths, wingame).run();
+}
+
+#[cfg(test)]
+mod tests;
