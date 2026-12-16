@@ -50,6 +50,21 @@ pub fn progress(elapsed: f64, expected: f64) -> f64 {
     if part < STEADY { part } else { 1.0 - rest * (-(part - STEADY) / rest).exp() }
 }
 
+/// A start's length in words.
+pub fn length(seconds: f64) -> String {
+    match seconds.round().max(1.0) as u64 {
+        seconds @ ..60 => format!("{seconds} s"),
+        seconds if seconds % 60 == 0 => format!("{} min", seconds / 60),
+        seconds => format!("{} min {} s", seconds / 60, seconds % 60),
+    }
+}
+
+/// How long a start took so far, as a stopwatch shows it.
+pub fn stopwatch(elapsed: f64) -> String {
+    let seconds = elapsed.max(0.0) as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 /// What's left of a start, in steps that don't flicker by.
 pub fn remaining(elapsed: f64, expected: f64) -> String {
     let left = expected - elapsed;
@@ -88,6 +103,12 @@ mod tests {
         let late: Vec<f64> = [18.0, 20.0, 25.0, 30.0].map(|t| progress(t, 20.0)).into();
         assert!(late.is_sorted() && late[0] < late[1] && late[3] < 1.0, "{late:?}");
         assert!((progress(18.001, 20.0) - progress(17.999, 20.0)).abs() < 0.001, "no jump");
+    }
+
+    #[test]
+    fn times_are_told_in_minutes_and_seconds() {
+        assert_eq!([-0.1, 7.9, 60.0, 125.0].map(stopwatch), ["0:00", "0:07", "1:00", "2:05"]);
+        assert_eq!([0.2, 24.4, 60.0, 95.0].map(length), ["1 s", "24 s", "1 min", "1 min 35 s"]);
     }
 
     #[test]

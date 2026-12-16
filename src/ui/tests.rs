@@ -591,7 +591,7 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
         w.rt.frame(1.0 / 60.0);
     };
     start(&mut w, 10.0);
-    assert!(w.rt.find("progress").is_none(), "nothing to go by yet");
+    assert!(w.rt.find("progress").is_none() && w.rt.find("stopwatch").is_some(), "nothing to go by yet");
     w.rt.update(|s, _| {
         let kitefall = || BTreeSet::from(["kitefall".to_owned()]);
         s.running = kitefall();
@@ -601,5 +601,5 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
     let expected = w.rt.state.backend.as_ref().unwrap().expected_start("kitefall").unwrap();
     assert!((9.5..11.0).contains(&expected), "{expected}");
     start(&mut w, 5.0);
-    assert!(w.rt.find("progress").is_some());
+    assert!(w.rt.find("progress").is_some() && w.rt.find("stopwatch").is_none());
 }

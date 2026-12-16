@@ -71,7 +71,7 @@ pub struct State {
     log: Option<LogWindow>,
     /// When to look for new lines in an open log.
     log_due: f64,
-    /// When to move the progress of starting games on.
+    /// When to move the bars and stopwatches of starting games on.
     progress_due: f64,
     panel: Option<Panel>,
     /// New games to look over, once no other dialog is in the way.
@@ -601,10 +601,10 @@ impl State {
         self.notices.len() != before
     }
 
-    /// Moves the bars of starting games on, while anyone can see them.
+    /// Moves the bars and stopwatches of starting games on, while anyone can see them.
     fn follow_starts(&mut self, tx: &mut Tx) -> bool {
         let hidden = self.popup.as_ref().is_some_and(|p| !p.open);
-        if hidden || !self.activity.values().any(|a| a.ready.is_none() && a.expected.is_some()) {
+        if hidden || !self.activity.values().any(|a| a.ready.is_none()) {
             return false;
         }
         let wait = self.progress_due - self.now;

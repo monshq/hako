@@ -23,6 +23,7 @@ use crate::library::Game;
 use crate::proton::Step;
 use crate::playtime::{self, Records};
 use crate::settings::{Agent, GameFolder, Llm, TrayClick};
+use crate::startup;
 use crate::uninstall::{self, Choice, Plan};
 
 pub(super) enum Panel {
@@ -79,6 +80,8 @@ pub(super) struct GamePage {
     proton: String,
     protons: Vec<String>,
     choosing_proton: bool,
+    /// How many seconds it takes to start, if that's known.
+    start: Option<f64>,
 }
 
 pub(super) struct Uninstall {
@@ -146,6 +149,7 @@ impl State {
             proton: game.proton.clone(),
             protons,
             choosing_proton: false,
+            start: self.backend.as_ref().map_or(Some(24.0), |b| b.expected_start(slug)),
         })));
     }
 
@@ -753,6 +757,10 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
     };
     let history = match s.sizes.get(&game.slug) {
         Some(size) => format!("{history}. {} on disk", folders::readable(*size)),
+        None => history,
+    };
+    let history = match page.start {
+        Some(seconds) => format!("{history}. Takes about {} to start", startup::length(seconds)),
         None => history,
     };
     let wide = size.0 >= 640.0;

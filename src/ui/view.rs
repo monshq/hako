@@ -235,8 +235,8 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     };
     let activity = s.activity.get(&game.slug);
     let starting = activity.is_some_and(|a| a.ready.is_none());
-    // How long it has been starting, and how long that should take.
-    let start = activity.filter(|_| starting).and_then(|a| Some((s.now - a.started?, a.expected?)));
+    // How long it has been starting, and how long that should take, if it's known.
+    let start = activity.filter(|_| starting).and_then(|a| Some((s.now - a.started?, a.expected)));
     let status = if starting {
         Some(Badge::new("Starting").variant(BadgeVariant::Accent))
     } else if running {
@@ -260,10 +260,11 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     if let Some(badge) = status {
         cover = cover.child(el().pin(Some(8.0), Some(8.0), None, None).child(badge.build(k)));
     }
-    if let Some((elapsed, expected)) = start {
-        let part = startup::progress(elapsed, expected) as f32;
-        cover = cover.child(progress_bar(part, width, k));
-    }
+    cover = match start {
+        Some((elapsed, Some(expected))) => cover.child(progress_bar(startup::progress(elapsed, expected) as f32, width, k)),
+        Some((elapsed, None)) => cover.child(stopwatch(elapsed, k)),
+        None => cover,
+    };
     // Its own element, so it can grow while a launch lifts the cover inside.
     let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
@@ -273,8 +274,8 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         facts.extend(played.last.map(playtime::ago));
     }
     let facts = match start {
-        Some((elapsed, expected)) => startup::remaining(elapsed, expected),
-        None => facts.join(" · "),
+        Some((elapsed, Some(expected))) => startup::remaining(elapsed, expected),
+        _ => facts.join(" · "),
     };
     let (select, launch, menu) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
     let cell = col()
@@ -316,6 +317,20 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     } else {
         cell.on_double_press(move |s: &mut State| s.launch(&launch))
     }
+}
+
+/// The time a start took so far, in the corner of a cover, when there's nothing to compare it to.
+fn stopwatch(elapsed: f64, k: &Kit) -> El {
+    row()
+        .key("stopwatch")
+        .pin(None, Some(8.0), Some(8.0), None)
+        .min_w(40.0)
+        .px(6.0)
+        .py(2.0)
+        .center()
+        .radius(4.0)
+        .fill(k.c.bg_base.alpha(0.8))
+        .child(text(startup::stopwatch(elapsed)).font(k.ty.small).color(k.c.text_base))
 }
 
 /// How far a game's start is, along the bottom of its cover.

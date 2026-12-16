@@ -51,6 +51,14 @@ pub(super) const SCENES: &[Scene] = &[
             (activity.started, activity.expected) = (Some(-20.0), Some(30.0));
         }
     }),
+    ("first-start", |s| {
+        load(s);
+        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
+        s.track_activity(&Default::default());
+        for activity in s.activity.values_mut() {
+            activity.started = Some(-83.0);
+        }
+    }),
     ("failed", failed),
     ("failed-log", |s| {
         failed(s);
