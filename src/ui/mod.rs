@@ -23,6 +23,8 @@ pub struct State {
     backend: Option<Backend>,
     images: Option<ImageCache>,
     covers: HashMap<String, (Cover, Image)>,
+    /// Slugs in `covers` whose picture was still being decoded at the last look.
+    decoding: Vec<String>,
     library: Library,
     load: Load,
     search: TextEdit,
@@ -74,6 +76,7 @@ impl State {
             backend: None,
             images: None,
             covers: HashMap::new(),
+            decoding: Vec::new(),
             library: Library::default(),
             load: Load::Loading,
             search,
@@ -142,7 +145,16 @@ impl State {
             }
             let image = images.file_resized(&cover.path, COVER_DECODE, 2.0, SurfaceFit::Fill);
             self.covers.insert(slug.clone(), (cover.clone(), image));
+            self.decoding.push(slug.clone());
         }
+    }
+
+    /// Whether a cover finished decoding since the last call, so the view has something new.
+    fn covers_arrived(&mut self) -> bool {
+        let before = self.decoding.len();
+        let covers = &self.covers;
+        self.decoding.retain(|slug| covers.get(slug).is_some_and(|(_, i)| !i.is_ready() && i.error().is_none()));
+        self.decoding.len() != before
     }
 
     fn cover(&self, slug: &str) -> Option<&Image> {
@@ -283,7 +295,7 @@ impl State {
 }
 
 fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = s.covers_arrived();
     while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
         changed |= s.handle(event);
     }

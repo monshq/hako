@@ -49,6 +49,18 @@ impl Window {
 }
 
 #[test]
+fn covers_appear_once_decoded_without_any_input() {
+    let mut w = Window::open();
+    // `cover-` elements exist only in a view built after the picture was ready.
+    let start = Instant::now();
+    while w.rt.find("cover-ashen-orchard").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "the view never showed the decoded cover");
+        std::thread::sleep(Duration::from_millis(5));
+        w.rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
 fn typing_searches_at_once_and_escape_clears() {
     let mut w = Window::open();
     assert_eq!(w.rt.state.visible.len(), 28);

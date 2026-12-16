@@ -168,7 +168,7 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     let running = s.is_running(&game.slug);
     let art = el().size(width, width / COVER_RATIO).radius(10.0).clip_rounded(10.0);
     let art = match s.cover(&game.slug) {
-        Some(image) => art.fill(k.c.layer_02).child(el().w_full().h_full().pixels_fit(image.pixels(), SurfaceFit::Fill)),
+        Some(image) => art.fill(k.c.layer_02).child(el().key(format!("cover-{}", game.slug)).w_full().h_full().pixels_fit(image.pixels(), SurfaceFit::Fill)),
         // A cover still being decoded gets a plain tile, or every start would flash placeholders.
         None if s.covers.contains_key(&game.slug) && s.covers[&game.slug].1.error().is_none() => art.fill(k.c.layer_02),
         None => placeholder(game, width, art),
