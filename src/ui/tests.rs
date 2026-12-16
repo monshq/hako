@@ -134,7 +134,28 @@ fn a_failed_launch_shows_a_notice_and_its_log() {
 }
 
 #[test]
-fn clicks_select_and_double_clicks_launch() {
+fn the_selection_follows_a_moving_pointer_but_not_a_resting_one() {
+    let mut w = Window::open();
+    let (x, y) = w.rt.find("game-cinder-salt").unwrap();
+    w.rt.pointer_move(x, y);
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!(w.selected(), "cinder-salt");
+    // Another cover lands under the pointer, which didn't move.
+    w.type_text("k");
+    w.until(|s| s.now > s.moved + 1.0);
+    assert_eq!(w.rt.state.selected, 0, "the best match stays selected");
+    w.key(Key::Right);
+    assert_eq!(w.rt.state.selected, 1);
+    w.key(Key::Escape);
+    w.until(|s| s.now > s.moved + 1.0);
+    assert_eq!(w.rt.state.selected, 0);
+    w.rt.pointer_move(x + 3.0, y);
+    w.rt.frame(1.0 / 60.0);
+    assert_eq!(w.selected(), "cinder-salt");
+}
+
+#[test]
+fn one_click_does_nothing_and_a_double_click_launches() {
     let mut w = Window::open();
     let (x, y) = w.rt.find("game-cinder-salt").unwrap();
     let click = |w: &mut Window| {
@@ -142,11 +163,11 @@ fn clicks_select_and_double_clicks_launch() {
         w.rt.pointer_up(x, y);
         w.rt.frame(1.0 / 60.0);
     };
-    // Where the real launch would start: nothing runs here, only the request is checked.
+    w.rt.pointer_move(x, y);
+    // Nothing is really launched here: the notice about it already running stands in for that.
     w.rt.state.backend = None;
     w.rt.state.running.insert("cinder-salt".into());
     click(&mut w);
-    assert_eq!(w.selected(), "cinder-salt");
     assert!(w.rt.state.notices.is_empty());
     click(&mut w);
     assert_eq!(w.rt.state.notices[0].title, "Cinder & Salt is already running");

@@ -1,4 +1,4 @@
-//! The effects around a cover: electricity while its game starts, a breathing glow once it's there.
+//! The effects around a cover: electricity while its game starts, a steady glow once it's there.
 //!
 //! The view puts effect slots around the covers that need them ([`slot`]), with the moments that
 //! drive the animation; [`Effects`] paints the slots as part of the window's frame.
@@ -45,8 +45,6 @@ pub(super) fn slot(mark: u32, activity: &Activity, seed: u32) -> El {
 pub(super) struct Effects {
     fx: Option<(rune::compose::DeviceKey, FxRenderer)>,
     animating: bool,
-    /// The glow's own clock: it stands still while the window isn't focused.
-    breath: f32,
 }
 
 impl Compositor<State> for Effects {
@@ -59,12 +57,6 @@ impl Compositor<State> for Effects {
     }
 
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        // Headless snapshots have no focus, but should show the glow at work.
-        let focused = f.rt.window_focused() || f.rt.state.frozen;
-        if focused {
-            // After a rest, `dt` is all the time without frames.
-            self.breath += f.dt.min(0.05) as f32;
-        }
         let (now, reduced) = (f.rt.t as f32, f.rt.reduced_motion());
         let (mut layers, mut placed) = (Vec::new(), Vec::new());
         // Which layers each slot draws, by the slot's place in the frame.
@@ -76,15 +68,15 @@ impl Compositor<State> for Effects {
             let [seed, started, ready, _] = s.data;
             let first = layers.len();
             match s.mark {
-                UNDER => layers.extend(glow(shape, now - ready, self.breath)),
+                UNDER => layers.extend(glow(shape, now - ready)),
                 _ => starting(shape, now - started, now - ready, now, &mut layers),
             }
             for layer in &mut layers[first..] {
                 *layer = layer.clone().seed(seed as u32).reduced(reduced);
                 placed.push(FxSlot::default().scale(s.scale).clip(s.instance.clip, s.instance.fade));
             }
-            let steady = s.mark == UNDER && now - ready > RING;
-            self.animating |= (!steady || focused) && layers[first..].iter().any(FxLayer::is_animating);
+            // Once the glow has taken over nothing moves, and the window stops drawing.
+            self.animating |= !layers[first..].is_empty() && (ready.is_nan() || now - ready < RING);
             slots.push((s.index, first..layers.len()));
         }
         if layers.is_empty() {
@@ -113,18 +105,16 @@ impl Compositor<State> for Effects {
 }
 
 /// `since` is the time since the game showed up (NaN when it hasn't).
-fn glow(shape: Shape, since: f32, breath: f32) -> Option<FxLayer> {
+fn glow(shape: Shape, since: f32) -> Option<FxLayer> {
     let opacity = ease(since / HANDOVER);
     (opacity > 0.0).then(|| {
         let glow = GlowParams {
             color: rgb(GLOW),
             radius: 8.0,
-            intensity: 0.85,
-            breathe: 0.5,
-            breathe_period: 3.6,
+            intensity: 0.7,
             ..GlowParams::default()
         };
-        Fx::glow(glow).on(shape).at(breath).opacity(opacity)
+        Fx::glow(glow).on(shape).at(0.0).opacity(opacity)
     })
 }
 

@@ -21,11 +21,14 @@ pub(super) const CELL_MAX: f32 = 240.0;
 pub(super) const RADIUS: f32 = 10.0;
 const GAP: f32 = 18.0;
 const PAD: f32 = 24.0;
-const TITLE: f32 = 30.0;
+const TITLE: f32 = 36.0;
 /// Room above the first row for the effects around its covers.
 const GRID_TOP: f32 = 24.0;
 
-/// The ring's way to the next cover, and the covers' to their places in a new search.
+/// How much the selected cover grows.
+const SELECTED_SCALE: f32 = 1.05;
+
+/// The ring's way to the next cover as it grows, and the covers' to their places in a new search.
 const RING_MOTION: Spring = Spring::new(0.16, 0.0);
 const REFLOW_MOTION: Spring = Spring::new(0.24, 0.0);
 
@@ -162,6 +165,7 @@ fn grid(s: &State, width: f32, k: &Kit) -> El {
         .size(cell, cell / COVER_RATIO)
         .radius(RADIUS)
         .outline(3.0, 2.0, k.c.border_focus)
+        .scale(SELECTED_SCALE)
         .frame_motion(RING_MOTION)
         .inert();
     col()
@@ -213,9 +217,8 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     if let Some(badge) = status {
         cover = cover.child(el().pin(Some(8.0), Some(8.0), None, None).child(badge.build(k)));
     }
-    if !running {
-        cover = cover.child(play_button(game, k));
-    }
+    // Its own element, so it can grow while a launch lifts the cover inside.
+    let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
     let (select, launch) = (game.slug.clone(), game.slug.clone());
     col()
         .key(format!("game-{}", game.slug))
@@ -227,9 +230,14 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         .label(&game.name)
         .a11y_selected(selected)
         .w(width)
-        .gap(8.0)
-        .hover_group()
-        .on_press(move |s: &mut State| s.select_slug(&select))
+        .gap(13.0)
+        .on_pointer_move_local(move |s: &mut State, _, tx: &mut Tx| {
+            // Only real movement gets here: scrolling or searching under a resting pointer leaves
+            // the selection to the keyboard.
+            if !s.select_slug(&select) {
+                tx.live_only();
+            }
+        })
         .on_double_press(move |s: &mut State| s.launch(&launch))
         .child(cover)
         .child(
@@ -240,27 +248,6 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
                 .font(if selected { k.ty.ui_medium } else { k.ty.ui })
                 .color(if selected { k.c.text_base } else { k.c.text_muted }),
         )
-}
-
-/// Appears while the pointer is over the cover.
-fn play_button(game: &Game, k: &Kit) -> El {
-    let slug = game.slug.clone();
-    el().pin(None, None, Some(10.0), Some(10.0))
-        .key("play")
-        .role("button")
-        .label(format!("Play {}", game.name))
-        .size(40.0, 40.0)
-        .radius(20.0)
-        .center()
-        .fill(Color::BLACK.alpha(0.72))
-        .hover_fill(Color::BLACK)
-        .group_opacity(0.0, 1.0)
-        .press_scale(0.94)
-        .on_press(move |s: &mut State| {
-            s.select_slug(&slug);
-            s.launch(&slug);
-        })
-        .child(icon(k.glyph.triangle_right, 20.0).color(Color::WHITE))
 }
 
 /// A number of the game's own that stays the same between runs (FNV-1a).

@@ -269,11 +269,13 @@ impl State {
         tx.scroll_into_view_in(view::GRID, view::row_key(self.selected / self.columns.get()));
     }
 
-    fn select_slug(&mut self, slug: &str) {
-        if let Some(i) = self.visible.iter().position(|&i| self.library.games[i].slug == slug) {
-            self.selected = i;
-            self.moved = self.now;
-        }
+    /// Selects a game without scrolling to it. Returns whether that changed anything.
+    fn select_slug(&mut self, slug: &str) -> bool {
+        let found = self.visible.iter().position(|&i| self.library.games[i].slug == slug);
+        let Some(i) = found.filter(|&i| i != self.selected) else { return false };
+        self.selected = i;
+        self.moved = self.now;
+        true
     }
 
     fn launch(&mut self, slug: &str) {

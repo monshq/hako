@@ -30,7 +30,7 @@ The window's app id, for niri rules, is `gameui`.
 | Ctrl+R | Reloads the configs; switching back to the window does too |
 | Tab | Moves to the categories and notices |
 
-With the mouse: click selects, double click or the play button on a cover launches.
+With the mouse: the selection follows the pointer, and a double click launches.
 
 The window opens on "General": games without a category. The others, and "All", are one step away,
 and the search covers the selected one.
@@ -40,7 +40,7 @@ a terminal, also show as running; that comes from `/proc`, checked every 3 secon
 
 A launched cover crackles with electricity while Proton gets ready, and glows once the game's window
 is open (asked from niri; without a window to match, 20 seconds after the game's process appears, and
-at the latest after two minutes). The glow stands still while this window isn't focused.
+at the latest after two minutes).
 
 ## Development
 
