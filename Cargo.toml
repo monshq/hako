@@ -1,0 +1,29 @@
+[package]
+name = "gameui"
+version = "0.1.0"
+edition = "2024"
+description = "Desktop game library on top of the wingame CLI"
+
+[dependencies]
+# Pinned just before bcbd3891a (#7994), which made Rune's own Vulkan backend the Linux default:
+# windows then stay black on some machines (seen with RADV on niri), with "pipeline must be bound
+# before set_bind_group". Before moving the pin, check a real window, not only `--snap`.
+rune = { git = "https://github.com/anomalyco/rune", rev = "77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e", default-features = false, features = ["ansi-log"] }
+
+# Cargo doesn't inherit patches from git dependencies: these mirror Rune's own Cargo.toml
+# and must keep the same rev as the dependencies above.
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"
