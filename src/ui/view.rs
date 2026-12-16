@@ -97,12 +97,15 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
     if running > 0 {
         bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k));
     }
+    // The neutral kit's "off" track is white on white in light mode.
+    let mut switch_kit = k.clone();
+    switch_kit.c.layer_04 = k.c.bg_base.mix(k.c.text_base, 0.25);
     bar.child(
         Switch::new(s.show_hidden)
             .label("Show hidden")
             .flat()
             .on_toggle_tx(|s: &mut State, tx: &mut Tx| s.toggle_hidden(tx))
-            .build(k)
+            .build(&switch_kit)
             .key("show-hidden")
             .help(format!("Include games in the {HIDDEN_CATEGORY} category (Ctrl+H)")),
     )
