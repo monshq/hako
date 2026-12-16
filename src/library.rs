@@ -166,12 +166,23 @@ fn array(fields: &mut impl Iterator<Item = String>) -> Option<Vec<String>> {
     (0..len).map(|_| fields.next()).collect()
 }
 
-/// The wingame script: `$GAMEUI_WINGAME`, else the one on `PATH`, else `~/.local/bin/wingame`
-/// (desktop sessions don't always have that folder on `PATH`).
-pub fn wingame_command() -> OsString {
-    if let Some(custom) = std::env::var_os("GAMEUI_WINGAME") {
-        return custom;
+/// The program to launch games with: this one, or `$GAMEUI_WINGAME` to try things without games.
+pub fn run_command() -> OsString {
+    std::env::var_os("GAMEUI_WINGAME").unwrap_or_else(|| own_program().into())
+}
+
+/// The path of this program, also after a rebuild or update replaced the file it was started from.
+pub fn own_program() -> PathBuf {
+    let path = std::env::current_exe().unwrap_or_else(|_| "gameui".into());
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(replaced) => replaced.into(),
+        None => path,
     }
+}
+
+/// The wingame script: the one on `PATH`, else `~/.local/bin/wingame` (desktop sessions don't
+/// always have that folder on `PATH`).
+pub fn wingame_command() -> OsString {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let on_path = std::env::split_paths(&path).map(|dir| dir.join("wingame")).find(|f| f.is_file());
     on_path.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local/bin/wingame")).into()

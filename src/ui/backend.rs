@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use rune::Waker;
 
+use crate::desktop;
 use crate::library::{self, Game, Library, Paths};
-use crate::process::{self, Exit, Readiness, Wingame};
+use crate::process::{self, Exit, Readiness, Runner};
 
 /// How often to look for games started or closed outside this app.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
@@ -27,7 +28,7 @@ pub enum Event {
 
 pub struct Backend {
     paths: Paths,
-    wingame: Wingame,
+    wingame: Runner,
     reports: Reports,
     events: Receiver<Event>,
     watcher: Sender<Watch>,
@@ -57,7 +58,7 @@ impl Reports {
 
 impl Backend {
     /// Starts watching and loading at once.
-    pub fn start(paths: Paths, wingame: Wingame, waker: Waker) -> Backend {
+    pub fn start(paths: Paths, wingame: Runner, waker: Waker) -> Backend {
         let (events, received) = channel();
         let reports = Reports { events, waker };
         let (watcher, orders) = channel();
@@ -93,7 +94,7 @@ impl Backend {
         });
     }
 
-    pub fn wingame(&self) -> &Wingame {
+    pub fn wingame(&self) -> &Runner {
         &self.wingame
     }
 
@@ -115,7 +116,7 @@ fn watch(orders: &Receiver<Watch>, reports: &Reports) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let stages = process::running(&games, Path::new("/proc"));
-        let windows = if stages.is_empty() { None } else { process::window_app_ids() };
+        let windows = if stages.is_empty() { None } else { desktop::current().and_then(|d| d.windows()).map(|w| w.into_iter().map(|w| w.app_id).collect::<Vec<_>>()) };
         let ready = readiness.update(&games, &stages, windows.as_deref(), Instant::now());
         let seen = (stages.into_keys().collect(), ready);
         if seen != last {

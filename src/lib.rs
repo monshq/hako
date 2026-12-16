@@ -5,7 +5,11 @@
 
 pub mod cli;
 pub mod curate;
+pub mod desktop;
 pub mod filter;
+pub mod launch;
 pub mod library;
+pub mod playtime;
 pub mod process;
+pub mod settings;
 pub mod ui;

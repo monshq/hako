@@ -1,15 +1,16 @@
-//! Launching games through `wingame run`, seeing which ones run, and reading their logs.
+//! Starting games from the window, seeing which ones run, and reading their logs. `launch` is what
+//! really runs them, in a process of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::launch;
 use crate::library::{Game, Paths};
 
 /// The most of a log worth showing; Proton logs can grow to hundreds of megabytes.
@@ -21,25 +22,30 @@ const TOO_QUICK: Duration = Duration::from_secs(5);
 /// SIGINT, SIGKILL and SIGTERM: someone stopped the game on purpose.
 const STOP_SIGNALS: [i32; 3] = [2, 9, 15];
 
+/// The same as exit codes, which is how `gameui run` passes them on.
+fn stopped(code: i32) -> bool {
+    STOP_SIGNALS.iter().any(|s| code == 128 + s)
+}
+
 #[derive(Clone, Debug)]
-pub struct Wingame {
+pub struct Runner {
     command: OsString,
     paths: Paths,
-    /// What wingame prints before it hands over to the game's own log, per slug.
+    /// What it prints before there's a log of the game's own, per slug.
     launch_dir: PathBuf,
 }
 
-impl Wingame {
-    pub fn new(command: OsString, paths: Paths, launch_dir: PathBuf) -> Wingame {
-        Wingame { command, paths, launch_dir }
+impl Runner {
+    pub fn new(command: OsString, paths: Paths, launch_dir: PathBuf) -> Runner {
+        Runner { command, paths, launch_dir }
     }
 
-    pub fn from_env(paths: Paths) -> Wingame {
+    pub fn from_env(paths: Paths) -> Runner {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        Wingame::new(crate::library::wingame_command(), paths, runtime.join("gameui"))
+        Runner::new(crate::library::run_command(), paths, runtime.join("gameui"))
     }
 
-    /// Starts `wingame run <slug>` in its own session, so neither closing this app nor Ctrl+C in
+    /// Starts `<command> run <slug>` in its own session, so neither closing this app nor Ctrl+C in
     /// the terminal it runs in reaches the game.
     pub fn launch(&self, slug: &str) -> io::Result<Launch> {
         fs::create_dir_all(&self.launch_dir)?;
@@ -95,7 +101,7 @@ fn tail(path: &Path) -> io::Result<String> {
     })
 }
 
-/// A started `wingame run`, which becomes the game itself.
+/// A started `gameui run`, which lives as long as its game.
 #[derive(Debug)]
 pub struct Launch {
     child: Child,
@@ -120,7 +126,7 @@ impl Launch {
     }
 
     fn judge(&self, status: ExitStatus, ran: Duration) -> Exit {
-        if status.signal().is_some_and(|s| STOP_SIGNALS.contains(&s)) {
+        if status.signal().is_some_and(|s| STOP_SIGNALS.contains(&s)) || status.code().is_some_and(stopped) {
             return Exit::Closed;
         }
         let quick = ran < TOO_QUICK;
@@ -153,29 +159,31 @@ pub enum Stage {
 
 /// The `games` that run now, however they were started. `proc` is `/proc`.
 ///
-/// `wingame run` marks every process of a game through the environment: `WINEPREFIX` is named after
+/// Launching marks every process of a game through the environment: `WINEPREFIX` is named after
 /// the slug, and native games get `SDL_APP_ID=wingame_<slug>`. Other commands (cfg, ce) share the
 /// prefix, so the process must also be about the game's own executable.
 pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
     let mut found = BTreeMap::new();
-    let Ok(entries) = fs::read_dir(proc) else { return found };
-    for dir in entries.flatten() {
-        if !dir.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
-            continue;
-        }
+    for (_, slug, stage) in processes(games, proc) {
+        let best = found.entry(slug).or_insert(stage);
+        *best = stage.max(*best);
+    }
+    found
+}
+
+fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
+    let Ok(entries) = fs::read_dir(proc) else { return Vec::new() };
+    let about = |dir: fs::DirEntry| {
+        let pid = dir.file_name().to_str()?.parse().ok()?;
         // Processes of other users, and ones that just ended, can't be read.
-        let Ok(environ) = fs::read(dir.path().join("environ")) else { continue };
-        let Some((slug, native)) = marked(&environ) else { continue };
-        let Some(game) = games.iter().find(|g| g.slug == slug) else { continue };
+        let (slug, native) = marked(&fs::read(dir.path().join("environ")).ok()?)?;
+        let game = games.iter().find(|g| g.slug == slug)?;
         let cmdline = fs::read(dir.path().join("cmdline")).unwrap_or_default();
         let args: Vec<_> = cmdline.split(|b| *b == 0).map(String::from_utf8_lossy).collect();
         let stage = if native { native_stage(&game.exe, &args) } else { windows_stage(&game.exe, &args) };
-        if let Some(stage) = stage {
-            let best = found.entry(slug).or_insert(stage);
-            *best = stage.max(*best);
-        }
-    }
-    found
+        Some((pid, slug, stage?))
+    };
+    entries.flatten().filter_map(about).collect()
 }
 
 /// The slug in a process's environment, and whether it's marked as a native game.
@@ -267,39 +275,27 @@ impl Readiness {
     }
 }
 
-/// Wine names a window's app after the executable, or `steam_app_<id>` with an app id; wingame
-/// names native ones after the slug.
-fn owns_window(game: &Game, app_id: &str) -> bool {
+/// Whether a window with this app id is the game's. Wine falls back to naming it after the
+/// executable when a game was started without an id.
+pub fn owns_window(game: &Game, app_id: &str) -> bool {
     let id = app_id.to_lowercase();
-    id == file_name(&game.exe)
-        || id == format!("wingame_{}", game.slug)
-        || (!game.appid.is_empty() && id == format!("steam_app_{}", game.appid))
+    id == launch::window_id(game) || id == file_name(&game.exe)
 }
 
-/// The app ids of every open window, if niri is there to ask.
-pub fn window_app_ids() -> Option<Vec<String>> {
-    let mut socket = UnixStream::connect(std::env::var_os("NIRI_SOCKET")?).ok()?;
-    socket.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
-    socket.write_all(b"\"Windows\"\n").ok()?;
-    let mut reply = String::new();
-    BufReader::new(socket).read_line(&mut reply).ok()?;
-    app_ids(&reply)
-}
-
-fn app_ids(reply: &str) -> Option<Vec<String>> {
-    let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
-    let windows = reply.pointer("/Ok/Windows")?.as_array()?;
-    Some(windows.iter().filter_map(|w| w["app_id"].as_str().map(str::to_owned)).collect())
+/// The processes of a running game.
+pub fn pids(game: &Game, proc: &Path) -> Vec<u32> {
+    let found = processes(std::slice::from_ref(game), proc);
+    found.into_iter().map(|(pid, ..)| pid).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fake(dir: &Path) -> Wingame {
+    fn fake(dir: &Path) -> Runner {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bin/wingame");
         let paths = Paths { configs: dir.join("config"), cache: dir.to_owned() };
-        Wingame::new(fixtures.into(), paths, dir.join("launch"))
+        Runner::new(fixtures.into(), paths, dir.join("launch"))
     }
 
     fn reason(exit: Exit) -> (&'static str, String) {
@@ -327,7 +323,7 @@ mod tests {
     #[test]
     fn a_missing_wingame_is_a_failure_too() {
         let dir = tempfile::tempdir().unwrap();
-        let wingame = Wingame { command: "/nonexistent/wingame".into(), ..fake(dir.path()) };
+        let wingame = Runner { command: "/nonexistent/wingame".into(), ..fake(dir.path()) };
         assert!(reason(wingame.launch("any").unwrap().wait()).1.contains("/nonexistent/wingame"));
     }
 
@@ -343,6 +339,7 @@ mod tests {
         assert_eq!(reason(launch.judge(code(53), short)), ("failed to start", "Exit code 53.".into()));
         assert_eq!(reason(launch.judge(code(1), long)).0, "ended with an error");
         assert_eq!(launch.judge(ExitStatus::from_raw(15), short), Exit::Closed);
+        assert_eq!(launch.judge(code(launch::STOPPED), long), Exit::Closed);
         assert_eq!(reason(launch.judge(ExitStatus::from_raw(11), long)).0, "ended with an error");
     }
 
@@ -411,7 +408,7 @@ mod tests {
         let after = |secs| start + Duration::from_secs(secs);
         let ids = |id: &str| vec!["firefox".to_owned(), id.to_owned()];
 
-        for id in ["moss.exe", "steam_app_42", "wingame_moss"] {
+        for id in ["Moss.exe", "steam_app_42"] {
             let mut r = Readiness::default();
             assert!(r.update(&games, &at(Stage::Launcher), Some(&ids("x")), start).is_empty());
             assert!(r.update(&games, &at(Stage::Game), Some(&ids("x")), after(50)).is_empty());
@@ -438,12 +435,5 @@ mod tests {
         let mut stuck = Readiness::default();
         assert!(stuck.update(&[], &at(Stage::Launcher), None, start).is_empty());
         assert_eq!(stuck.update(&[], &at(Stage::Launcher), None, after(120)).len(), 1);
-    }
-
-    #[test]
-    fn reads_niris_window_list() {
-        let reply = r#"{"Ok":{"Windows":[{"id":1,"app_id":"moss.exe"},{"id":2,"app_id":null}]}}"#;
-        assert_eq!(app_ids(reply), Some(vec!["moss.exe".into()]));
-        assert_eq!(app_ids(r#"{"Err":"no"}"#), None);
     }
 }

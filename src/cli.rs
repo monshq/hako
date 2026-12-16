@@ -1,38 +1,122 @@
-//! The commands beside the window: `gameui llm`, `games` and `set`.
+//! The commands beside the window, for the terminal, for scripts and for LLMs.
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::curate::{self, Change, Curator, MIN_COVER_WIDTH};
 use crate::filter::Category;
-use crate::library::{self, Game, Library};
+use crate::launch::Launcher;
+use crate::library::{self, Game, Library, Paths};
+use crate::playtime::{self, Records};
+use crate::settings::Dirs;
 
 const HELP: &str = "\
-gameui                      open the library
-gameui llm [games]          print instructions and game data for an LLM to fix titles and covers
-gameui games [games]        print only the game data, as JSON
+gameui                        open the library
+gameui run <slug> [args...]   start a game and wait for it
+gameui stop <slug>            end a running game
+gameui list                   show every game, with its playtime
+gameui log <slug>             show the last run's log
+gameui open <slug>            open the game's folder
+gameui edit <slug>            open the game's config in $EDITOR
+gameui cfg <slug>             winecfg in the game's prefix
+gameui tricks <slug> <verb>...        winetricks in the game's prefix
+gameui exec <slug> <exe> [args...]    run another .exe in the game's prefix
+gameui import-lutris          take over the playtime Lutris has counted (again and again if you like)
+
+gameui llm [games]            print instructions and game data for an LLM to fix titles and covers
+gameui games [games]          print only the game data, as JSON
 gameui set <slug> [--name <title>] [--cover <image>] [--force]
-                            change a game's title or cover (--force: even a small or wide image)
+                              change a game's title or cover (--force: even a small or wide image)
 
 [games] is which games to include: slugs, --category <name>, or --all.
 Without it, only those without a category (“General”).
 
-To let Claude Code do it:   claude \"$(gameui llm)\"
+To let Claude Code do it:     claude \"$(gameui llm)\"
 ";
 
-/// Runs the command in `args` (without the program's name). `None` means there's none, and the
-/// window should open; arguments for Rune's own tooling start with a dash and end up there too.
-pub fn run(args: &[String]) -> Option<Result<(), String>> {
+/// Runs the command in `args` (without the program's name) and returns its exit code. `None` means
+/// there's none, and the window should open; arguments for Rune's own tooling start with a dash and
+/// end up there too.
+pub fn run(args: &[String]) -> Option<Result<i32, String>> {
     let (command, rest) = args.split_first()?;
-    let result = match command.as_str() {
-        "llm" => selected(rest).and_then(|games| print(&instructions(&games))),
-        "games" => selected(rest).and_then(|games| print(&json(&games))),
-        "set" => set(rest),
-        "help" | "--help" | "-h" => print(HELP),
-        flag if flag.starts_with('-') => return None,
-        other => Err(format!("unknown command “{other}”\n\n{HELP}")),
+    let done = |result: Result<(), String>| result.map(|()| 0);
+    let launcher = Launcher::from_env;
+    Some(match (command.as_str(), rest) {
+        ("run", [slug, extra @ ..]) => launcher().run(slug, extra),
+        ("stop" | "kill", [slug]) => done(launcher().stop(slug)),
+        ("list", []) => done(list()),
+        ("log", [slug]) => with_file(Command::new("less").arg("+G"), &Paths::from_env().log(slug)),
+        ("edit", [slug]) => with_file(&mut editor(), &Paths::from_env().configs.join(format!("{slug}.conf"))),
+        ("open", [slug]) => open(slug),
+        ("cfg", [slug]) => launcher().run_in_prefix(slug, &["winecfg".into()]),
+        ("tricks", [slug, verbs @ ..]) if !verbs.is_empty() => {
+            let program: Vec<String> = std::iter::once("winetricks".into()).chain(verbs.iter().cloned()).collect();
+            launcher().run_in_prefix(slug, &program)
+        }
+        ("exec", [slug, program @ ..]) if !program.is_empty() => launcher().run_in_prefix(slug, program),
+        ("import-lutris", []) => done(import_lutris()),
+        ("llm", rest) => done(selected(rest).and_then(|games| print(&instructions(&games)))),
+        ("games", rest) => done(selected(rest).and_then(|games| print(&json(&games)))),
+        ("set", rest) => done(set(rest)),
+        ("help" | "--help" | "-h", _) => done(print(HELP)),
+        (flag, _) if flag.starts_with('-') => return None,
+        (other, _) => Err(format!("“{other}” isn't a command, or is missing something\n\n{HELP}")),
+    })
+}
+
+fn load() -> Result<Library, String> {
+    let paths = Paths::from_env();
+    library::load(&paths).map_err(|e| format!("{}: {e}", paths.configs.display()))
+}
+
+fn list() -> Result<(), String> {
+    let totals = Records::new(&Dirs::from_env().data).totals();
+    let line = |g: &Game| {
+        let played = totals.get(&g.slug).map(|p| playtime::duration(p.seconds)).unwrap_or_default();
+        format!("{:<44} {:>7}  {}\n", g.slug, played, g.name)
     };
-    Some(result)
+    print(&load()?.games.iter().map(line).collect::<String>())
+}
+
+fn editor() -> Command {
+    // $EDITOR can hold arguments, as in "code --wait".
+    let editor = std::env::var("EDITOR").unwrap_or_default();
+    let mut words = editor.split_whitespace();
+    let mut command = Command::new(words.next().unwrap_or("nano"));
+    command.args(words);
+    command
+}
+
+fn with_file(command: &mut Command, file: &Path) -> Result<i32, String> {
+    if !file.is_file() {
+        return Err(format!("there's no {}", file.display()));
+    }
+    let status = command.arg(file).status().map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+fn open(slug: &str) -> Result<i32, String> {
+    let library = load()?;
+    let game = library.get(slug).ok_or_else(|| format!("no game has the slug “{slug}”"))?;
+    let folder = Path::new(&game.exe).parent().unwrap_or(Path::new("/"));
+    Command::new("xdg-open").arg(folder).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("xdg-open: {e}"))
+}
+
+fn import_lutris() -> Result<(), String> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let db = library::xdg("XDG_DATA_HOME", &home, ".local/share").join("lutris/pga.db");
+    let import = Records::new(&Dirs::from_env().data).import_lutris(&db, &load()?.games)?;
+    let mut games: Vec<_> = import.played.iter().collect();
+    games.sort_by_key(|(_, p)| std::cmp::Reverse(p.seconds));
+    let mut text = format!("Took over the playtime of {} games from Lutris:\n", games.len());
+    for (slug, played) in games {
+        text.push_str(&format!("  {:>7}  {slug}\n", playtime::duration(played.seconds)));
+    }
+    for (name, played) in &import.unmatched {
+        text.push_str(&format!("Left out “{name}” ({}): no game here has that name.\n", playtime::duration(played.seconds)));
+    }
+    print(&text)
 }
 
 fn print(text: &str) -> Result<(), String> {
@@ -44,8 +128,7 @@ fn print(text: &str) -> Result<(), String> {
 }
 
 fn selected(args: &[String]) -> Result<Vec<Game>, String> {
-    let paths = library::Paths::from_env();
-    let library = library::load(&paths).map_err(|e| format!("{}: {e}", paths.configs.display()))?;
+    let library = load()?;
     for broken in &library.broken {
         eprintln!("gameui: left out {}.conf, which can't be read: {}", broken.slug, broken.error);
     }
@@ -83,7 +166,7 @@ fn json(games: &[Game]) -> String {
 }
 
 fn instructions(games: &[Game]) -> String {
-    let program = std::env::current_exe().map_or_else(|_| "gameui".into(), |p| p.display().to_string());
+    let program = library::own_program().display().to_string();
     let guide = include_str!("llm.md")
         .replace("'{{gameui}}'", &shell_quote(&program))
         .replace("{{gameui}}", &program)

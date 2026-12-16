@@ -17,7 +17,7 @@ impl Window {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
-        let wingame = Wingame::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
+        let wingame = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
         let mut window =
             Window { rt: app(paths, wingame).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
         window.until(|s| s.load == Load::Ready);

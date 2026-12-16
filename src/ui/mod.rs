@@ -15,7 +15,7 @@ use rune_kit::AnsiLog;
 
 use crate::filter::{self, Category, Filter};
 use crate::library::{Cover, Game, Library, Paths};
-use crate::process::{Exit, Wingame};
+use crate::process::{Exit, Runner};
 use backend::{Backend, Event};
 
 /// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
@@ -121,7 +121,7 @@ impl State {
         }
     }
 
-    fn start(&mut self, paths: Paths, wingame: Wingame, waker: Waker) {
+    fn start(&mut self, paths: Paths, wingame: Runner, waker: Waker) {
         if self.frozen {
             return;
         }
@@ -437,9 +437,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn app(paths: Paths, wingame: Wingame) -> App<State> {
+fn app(paths: Paths, wingame: Runner) -> App<State> {
     // `AppSpec::setup` can't capture, so the state carries what it needs until then.
-    thread_local!(static START: Cell<Option<(Paths, Wingame)>> = const { Cell::new(None) });
+    thread_local!(static START: Cell<Option<(Paths, Runner)>> = const { Cell::new(None) });
     START.set(Some((paths, wingame)));
     let spec = AppSpec {
         min_size: Some((360.0, 320.0)),
@@ -465,7 +465,7 @@ fn app(paths: Paths, wingame: Wingame) -> App<State> {
 
 pub fn run() {
     let paths = Paths::from_env();
-    let wingame = Wingame::from_env(paths.clone());
+    let wingame = Runner::from_env(paths.clone());
     // Covers that scroll out stay on the GPU, so scrolling back uploads nothing.
     ImageCache::set_gpu_budget(Some(rune::GpuBudget { resident: 256 << 20, volatile: 0 }));
     app(paths, wingame).run();

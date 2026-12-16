@@ -9,6 +9,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use crate::library::{self, Game, Library, Paths};
+use crate::settings::write_whole;
 
 /// Covers must be this wide to stay sharp on the widest tile of a 2x display.
 pub const MIN_COVER_WIDTH: usize = 480;
@@ -226,16 +227,6 @@ fn quote(value: &str) -> String {
         quoted.push(c);
     }
     quoted + "\""
-}
-
-/// Replaces a file in one step, keeping its permissions, so a crash can't leave half of it.
-fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temporary = file.with_extension("gameui-tmp");
-    fs::write(&temporary, bytes)?;
-    if let Ok(meta) = fs::metadata(file) {
-        fs::set_permissions(&temporary, meta.permissions())?;
-    }
-    fs::rename(&temporary, file)
 }
 
 #[cfg(test)]
