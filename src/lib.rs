@@ -1,10 +1,11 @@
-//! A desktop game library on top of the `wingame` CLI.
+//! A desktop game launcher and library.
 //!
 //! `library`, `filter`, `process` and `curate` know nothing about the UI; `ui` holds the window and `cli` the
 //! commands beside it.
 
 pub mod add;
 pub mod art;
+pub mod cards;
 pub mod cli;
 pub mod curate;
 pub mod desktop;

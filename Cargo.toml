@@ -2,7 +2,7 @@
 name = "gameui"
 version = "0.1.0"
 edition = "2024"
-description = "Desktop game library on top of the wingame CLI"
+description = "A launcher and library for Windows games on Linux, and for native ones"
 
 [dependencies]
 # Pinned just before bcbd3891a (#7994), which made Rune's own Vulkan backend the Linux default:

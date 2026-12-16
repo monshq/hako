@@ -25,7 +25,7 @@ impl Window {
         std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
         let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
         let settings = Settings::default();
-        let launcher = Launcher { dirs, settings, protons: dir.path().join("protons"), online: false };
+        let launcher = Launcher { dirs, settings, protons: dir.path().join("protons"), cards: vec!["nvidia", "amd"], online: false };
         let mut window =
             Window { rt: app(launcher, runner).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
         window.until(|s| s.load == Load::Ready && !s.played.is_empty());

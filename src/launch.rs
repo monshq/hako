@@ -14,6 +14,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+use crate::cards;
 use crate::desktop::{self, Desktop};
 use crate::library::{self, Game};
 use crate::playtime::Records;
@@ -49,6 +50,8 @@ pub struct Launcher {
     pub settings: Settings,
     /// Where GE-Proton builds are installed.
     pub protons: PathBuf,
+    /// The kinds of graphics cards in this computer.
+    pub cards: Vec<&'static str>,
     /// Whether to look for covers on Steam.
     pub online: bool,
 }
@@ -58,7 +61,7 @@ impl Launcher {
         let home = std::env::home_dir().unwrap_or_default();
         let dirs = Dirs::from_env();
         let protons = library::xdg("XDG_DATA_HOME", &home, ".local/share").join("Steam/compatibilitytools.d");
-        Launcher { settings: dirs.settings(), dirs, protons, online: true }
+        Launcher { settings: dirs.settings(), dirs, protons, cards: cards::installed(Path::new("/sys/class/drm")), online: true }
     }
 
     pub fn game(&self, slug: &str) -> Result<Game, String> {
@@ -81,17 +84,11 @@ impl Launcher {
 
     fn add_ours(&self, mut env: Environment, game: &Game) -> Result<Environment, String> {
         let mut set = |name: &str, value: OsString| env.insert(name.into(), value);
-        match game.gpu.as_str() {
-            "nvidia" => {
-                set("__NV_PRIME_RENDER_OFFLOAD", "1".into());
-                set("__VK_LAYER_NV_optimus", "NVIDIA_only".into());
-                set("__GLX_VENDOR_LIBRARY_NAME", "nvidia".into());
-                set("PROTON_ENABLE_NVAPI", "1".into());
-            }
-            "amd" => {
-                set("DXVK_FILTER_DEVICE_NAME", "AMD".into());
-            }
-            other => return Err(format!("GPU must be nvidia or amd, not “{other}”")),
+        if !cards::is_known(&game.gpu) {
+            return Err(format!("GPU must be nvidia, amd or intel, not “{}”", game.gpu));
+        }
+        for (name, value) in cards::environment(&game.gpu, &self.cards) {
+            set(name, value.into());
         }
         if is_native(game) {
             for name in ["SDL_VIDEO_X11_WMCLASS", "SDL_VIDEO_WAYLAND_WMCLASS", "SDL_APP_ID"] {
@@ -339,7 +336,7 @@ mod tests {
             fs::create_dir_all(at("protons/GE-Proton9-20/files/bin")).unwrap();
             fs::create_dir_all(at("protons/GE-Proton11-7")).unwrap();
             let settings = Settings { prefixes: at("prefixes"), ..Settings::default() };
-            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons"), online: false };
+            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons"), cards: vec!["nvidia", "amd"], online: false };
             Setup { dir, launcher }
         }
 
@@ -381,7 +378,7 @@ mod tests {
     fn mistakes_in_a_config_are_explained() {
         let s = Setup::new();
         let error = |lines: &str| s.launcher.environment(&s.game("x", lines)).unwrap_err();
-        assert!(error("EXE=/g/x.exe\nGPU=intel").contains("intel"));
+        assert!(error("EXE=/g/x.exe\nGPU=matrox").contains("matrox"));
         assert!(error("EXE=/g/x.exe\nPROTON=GE-Proton1-1").contains("isn't installed"));
         s.game("x", "EXE=/nonexistent/x.exe");
         assert!(s.launcher.run("x", &[]).unwrap_err().contains("drive"));

@@ -10,6 +10,7 @@ use rune_kit::{
 use super::State;
 use super::view::COVER_RATIO;
 use crate::add::{Added, New};
+use crate::cards;
 use crate::curate::Change;
 use crate::desktop;
 use crate::launch::{Launcher, is_native, window_id};
@@ -35,7 +36,8 @@ pub(super) struct GamePage {
     name: TextEdit,
     categories: TextEdit,
     appid: TextEdit,
-    amd: bool,
+    gpu: String,
+    cards: Vec<&'static str>,
     /// Empty for the newest.
     proton: String,
     protons: Vec<String>,
@@ -64,7 +66,8 @@ impl State {
             name: TextEdit::new(game.name.as_str()),
             categories: TextEdit::new(game.categories.join(", ")),
             appid: TextEdit::new(game.appid.as_str()),
-            amd: game.gpu == "amd",
+            gpu: game.gpu.clone(),
+            cards: self.backend.as_ref().map_or(vec!["nvidia", "amd"], |b| b.launcher().cards.clone()),
             proton: game.proton.clone(),
             protons,
             choosing_proton: false,
@@ -84,13 +87,12 @@ impl State {
         let Some(game) = self.library.get(&page.slug) else { return };
         let categories = page.categories.text.split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
         let categories: Vec<String> = categories.collect();
-        let gpu = if page.amd { "amd" } else { "nvidia" };
         // Only what's different, so a config isn't touched for nothing.
         let change = Change {
             name: Some(page.name.text.trim().to_owned()).filter(|n| *n != game.name),
             categories: Some(categories).filter(|c| *c != game.categories),
             appid: Some(page.appid.text.trim().to_owned()).filter(|a| *a != game.appid),
-            gpu: Some(gpu.to_owned()).filter(|g| *g != game.gpu),
+            gpu: Some(page.gpu.clone()).filter(|g| *g != game.gpu),
             proton: Some(page.proton.clone()).filter(|p| *p != game.proton),
             ..Change::default()
         };
@@ -327,13 +329,19 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
     let categories = input(&page.categories, "Categories").placeholder("General");
     let categories = categories.on_edit(|s: &mut State| &mut s.page().categories).build(k);
     fields = fields.child(Field::new().label("Categories").suffix("Separated by commas").control(categories).build(k));
-    let gpu = SegmentedControl::new(&["NVIDIA", "AMD, to save power"], Some(usize::from(page.amd)))
-        .key("gpu")
-        .label("Graphics card")
-        .fit()
-        .on_pick(|s: &mut State, i, _: &mut Tx| s.page().amd = i == 1)
-        .build(k);
-    fields = fields.child(field("Graphics card", row().child(gpu)));
+    if page.cards.len() > 1 {
+        let labels: Vec<&str> = page.cards.iter().map(|card| cards::label(card)).collect();
+        let gpu = SegmentedControl::new(&labels, page.cards.iter().position(|card| *card == page.gpu))
+            .key("gpu")
+            .label("Graphics card")
+            .fit()
+            .on_pick(|s: &mut State, i, _: &mut Tx| {
+                let page = s.page();
+                page.gpu = page.cards[i].to_owned();
+            })
+            .build(k);
+        fields = fields.child(field("Graphics card", row().child(gpu)));
+    }
     if !is_native(game) {
         let mut options = vec![NEWEST.to_owned()];
         options.extend(page.protons.iter().cloned());

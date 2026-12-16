@@ -284,7 +284,7 @@ EXE={}
 APPID={}
 # A GE-Proton build by name; empty = the newest installed.
 PROTON=""
-# nvidia, or amd for the integrated GPU (cooler, quieter, for light games).
+# The graphics card to use, if there are several: nvidia, amd or intel.
 GPU="nvidia"
 # Extra arguments for the game.
 ARGS=()
@@ -320,7 +320,7 @@ mod tests {
             let at = |name: &str| dir.path().join(name);
             let paths = Paths { configs: at("configs"), cache: at("cache") };
             let dirs = Dirs { paths, data: at("data"), config: at("config") };
-            let launcher = Launcher { dirs, settings: Settings::default(), protons: at("protons"), online: false };
+            let launcher = Launcher { dirs, settings: Settings::default(), protons: at("protons"), cards: Vec::new(), online: false };
             Setup { dir, launcher }
         }
 

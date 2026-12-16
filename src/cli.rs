@@ -35,7 +35,7 @@ gameui import-lutris          take over the playtime Lutris has counted (again a
 gameui llm [games]            print instructions and game data for an LLM to fix titles and covers
 gameui games [games]          print only the game data, as JSON
 gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
-                  [--appid <id>] [--gpu nvidia|amd] [--proton <build>] [--force]
+                  [--appid <id>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
                               change a game's settings (--category General: none;
                               --force: take even a small or wide cover)
 

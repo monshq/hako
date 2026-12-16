@@ -104,7 +104,7 @@ pub struct Change {
     pub exe: Option<String>,
     pub appid: Option<String>,
     pub categories: Option<Vec<String>>,
-    /// "nvidia" or "amd".
+    /// "nvidia", "amd" or "intel".
     pub gpu: Option<String>,
     /// A GE-Proton build, or empty for the newest.
     pub proton: Option<String>,
@@ -227,8 +227,8 @@ fn check(game: &Game) -> io::Result<()> {
     if !game.appid.chars().all(|c| c.is_ascii_digit()) {
         return Err(invalid("a Steam app id is a number"));
     }
-    if !["nvidia", "amd"].contains(&game.gpu.as_str()) {
-        return Err(invalid("the GPU is either nvidia or amd"));
+    if !crate::cards::is_known(&game.gpu) {
+        return Err(invalid("the GPU is nvidia, amd or intel"));
     }
     Ok(())
 }
@@ -287,7 +287,7 @@ mod tests {
             fs::write(paths.configs.join("moss.conf"), config).unwrap();
             let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().into() };
             let settings = Settings::default();
-            let launcher = Launcher { dirs, settings, protons: dir.path().into(), online: false };
+            let launcher = Launcher { dirs, settings, protons: dir.path().into(), cards: Vec::new(), online: false };
             Setup { dir, launcher }
         }
 
@@ -393,7 +393,7 @@ mod tests {
         s.launcher.change("moss", &Change { categories: Some(vec![]), ..Change::default() }).unwrap();
         assert!(s.game().categories.is_empty());
         for bad in [
-            Change { gpu: Some("intel".into()), ..Change::default() },
+            Change { gpu: Some("matrox".into()), ..Change::default() },
             Change { appid: Some("x1".into()), ..Change::default() },
             Change { exe: Some("/nonexistent.exe".into()), ..Change::default() },
         ] {
