@@ -1,12 +1,13 @@
 //! States for headless snapshots (`--scene NAME`). They load whatever library the environment
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
-use super::{Load, Models, Notice, State};
+use super::{Load, Models, ProtonUpdate, Notice, State};
 use crate::discover::Model;
 use crate::filter::Category;
 use crate::library;
 use crate::playtime::Records;
 use crate::add::Proposal;
+use crate::proton::Step;
 use crate::settings::{Agent, Dirs, GameFolder, Llm};
 use crate::uninstall::{Place, Plan};
 
@@ -73,6 +74,14 @@ pub(super) const SCENES: &[Scene] = &[
             prefix: Some(place("/prefixes/ashen-orchard", 310_000_000)),
         };
         s.planned(&slug, Ok(plan));
+    }),
+    ("proton", |s| {
+        load(s);
+        s.open_settings();
+        s.settings.game_folders = vec![GameFolder { path: "/games".into(), category: None }];
+        s.tell("news", "Something else happened".into());
+        s.proton = ProtonUpdate::Installing("GE-Proton99-1".into(), Step::Downloading { done: 182_000_000, size: 512_000_000 });
+        s.jobs.insert("Looking for new games".into());
     }),
     ("review", |s| {
         load(s);

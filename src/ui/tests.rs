@@ -355,6 +355,75 @@ fn models_are_listed_for_the_chosen_program_and_picked_from_the_settings() {
 }
 
 #[test]
+fn new_games_come_up_in_place_of_the_settings_but_interrupt_nothing_else() {
+    let mut w = Window::open();
+    let found = || {
+        let game = crate::add::Proposal { name: "New".into(), ..Default::default() };
+        Event::Found { games: vec![game], without: vec![], trouble: None }
+    };
+    w.rt.update(|s, _| {
+        s.open_settings();
+        s.handle(found());
+    });
+    w.until(|s| matches!(s.panel, Some(Panel::Review(_))));
+    w.rt.update(|s, _| {
+        s.open_game("kitefall");
+        s.handle(found());
+    });
+    for _ in 0..10 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    assert!(matches!(w.rt.state.panel, Some(Panel::Game(_))), "something may be half typed there");
+    w.key(Key::Escape);
+    w.until(|s| matches!(s.panel, Some(Panel::Review(_))));
+}
+
+#[test]
+fn notices_can_be_closed_above_an_open_dialog() {
+    let mut w = Window::open();
+    w.rt.update(|s, _| {
+        s.open_settings();
+        s.tell("news", "Something happened".into());
+    });
+    for _ in 0..60 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    let notice = |e: &rune::ElementInfo| e.key.as_deref().is_some_and(|k| k.contains("notice-news"));
+    let close = w.rt.elements().into_iter().find(notice).unwrap();
+    // The close button is in the top right corner.
+    let [x, y, width, _] = close.rect;
+    let (x, y) = (x + width - 20.0, y + 20.0);
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.state.notices.is_empty(), "the notice is gone");
+    assert!(w.rt.state.panel.is_some(), "and the dialog stays");
+}
+
+#[test]
+fn installing_proton_shows_in_the_settings_and_else_as_a_notice() {
+    let mut w = Window::open();
+    w.rt.update(|s, _| {
+        s.open_settings();
+        s.handle(Event::Proton { name: "GE-Proton9-1".into(), step: Step::Checking });
+    });
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.find("update-proton").is_none(), "nothing to press while it works");
+    w.rt.update(|s, _| {
+        s.open_settings();
+        assert!(s.proton.runs(), "opening them again keeps showing it");
+        s.handle(Event::ProtonDone(Ok("done".into())));
+    });
+    assert!(w.rt.state.notices.is_empty());
+    w.key(Key::Escape);
+    w.rt.update(|s, _| {
+        s.handle(Event::ProtonDone(Err("no luck".into())));
+    });
+    assert!(w.rt.state.notices[0].failed);
+}
+
+#[test]
 fn uninstalling_asks_first() {
     let mut w = Window::open();
     w.rt.update(|s, _| s.open_uninstall("kitefall"));

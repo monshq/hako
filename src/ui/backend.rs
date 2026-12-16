@@ -18,6 +18,7 @@ use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
+use crate::proton::{self, Step};
 use crate::settings::{Agent, GameFolder, Settings, write_whole};
 use crate::uninstall::Plan;
 
@@ -25,6 +26,8 @@ use crate::uninstall::Plan;
 const WATCH_EVERY: Duration = Duration::from_secs(3);
 /// The same while a game starts, when the moment it shows up matters.
 const WATCH_STARTING: Duration = Duration::from_millis(400);
+/// How often a download shows how far it is.
+const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 /// How long sizes count as current while the games stay the same.
 const SIZES_LAST: Duration = Duration::from_secs(600);
 
@@ -44,6 +47,9 @@ pub enum Event {
     Found { games: Vec<Proposal>, without: Vec<String>, trouble: Option<String> },
     /// The models a program offers.
     Models { agent: Agent, models: Result<Vec<Model>, String> },
+    /// GE-Proton is being installed: which build, and how far that is.
+    Proton { name: String, step: Step },
+    ProtonDone(Result<String, String>),
     /// A background job ended, with what to tell about it.
     Done { job: String, result: Result<String, String> },
 }
@@ -179,6 +185,30 @@ impl Backend {
                 }
             }
             reports.send(Event::Found { games, without, trouble });
+        });
+    }
+
+    pub fn update_proton(&self) {
+        let (launcher, reports) = (self.launcher.clone(), self.reports.clone());
+        thread::spawn(move || {
+            let update = || {
+                let latest = proton::latest()?;
+                if !launcher.wants(&latest) {
+                    return Ok(format!("{} is the newest, and it's installed.", latest.name));
+                }
+                let mut told = None;
+                launcher.install_proton(&latest, &mut |step| {
+                    // A download tells far more often than anyone could see.
+                    let downloading = matches!(step, Step::Downloading { .. });
+                    if !downloading || told.is_none_or(|at: Instant| at.elapsed() > PROGRESS_EVERY) {
+                        told = Some(Instant::now());
+                        reports.send(Event::Proton { name: latest.name.clone(), step });
+                    }
+                })?;
+                Ok(format!("{} is installed.", latest.name))
+            };
+            let result = update();
+            reports.send(Event::ProtonDone(result));
         });
     }
 

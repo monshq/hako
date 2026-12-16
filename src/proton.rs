@@ -16,6 +16,16 @@ pub struct Release {
     pub name: String,
     archive: String,
     checksum: String,
+    /// Of the archive, in bytes; 0 if GitHub doesn't say.
+    size: u64,
+}
+
+/// How far installing a build is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Downloading { done: u64, size: u64 },
+    Checking,
+    Unpacking,
 }
 
 pub fn latest() -> Result<Release, String> {
@@ -32,6 +42,7 @@ fn release(answer: &Value) -> Option<Release> {
     Some(Release {
         name: archive["name"].as_str()?.strip_suffix(".tar.gz")?.to_owned(),
         archive: archive["browser_download_url"].as_str()?.to_owned(),
+        size: archive["size"].as_u64().unwrap_or(0),
         checksum: find(".sha512sum")?["browser_download_url"].as_str()?.to_owned(),
     })
 }
@@ -43,19 +54,22 @@ impl Launcher {
     }
 
     /// Downloads, checks and unpacks a build. Games without a build of their own then use it.
-    pub fn install_proton(&self, release: &Release) -> Result<(), String> {
+    pub fn install_proton(&self, release: &Release, step: &mut dyn FnMut(Step)) -> Result<(), String> {
         fs::create_dir_all(&self.protons).map_err(|e| e.to_string())?;
         // Beside its destination, so the finished folder only needs a new name.
         let work = self.protons.join(format!(".gameui-{}", std::process::id()));
-        let result = self.unpack(release, &work);
+        let result = self.unpack(release, &work, step);
         fs::remove_dir_all(&work).ok();
         result
     }
 
-    fn unpack(&self, release: &Release, work: &PathBuf) -> Result<(), String> {
+    fn unpack(&self, release: &Release, work: &PathBuf, step: &mut dyn FnMut(Step)) -> Result<(), String> {
         fs::create_dir_all(work).map_err(|e| e.to_string())?;
         let archive = work.join("proton.tar.gz");
-        web::download(&release.archive, &archive)?;
+        let size = release.size;
+        step(Step::Downloading { done: 0, size });
+        web::download(&release.archive, &archive, &mut |done| step(Step::Downloading { done, size }))?;
+        step(Step::Checking);
         let sums = web::text(&release.checksum)?;
         let expected = sums.split_whitespace().next().unwrap_or_default().to_lowercase();
         let sum = Command::new("sha512sum").arg(&archive).output().map_err(|e| format!("sha512sum: {e}"))?;
@@ -63,6 +77,7 @@ impl Launcher {
         if expected.len() != 128 || !sum.trim_start_matches('\\').starts_with(&expected) {
             return Err("the download is damaged: its checksum is wrong".into());
         }
+        step(Step::Unpacking);
         let unpacked = Command::new("tar").arg("-xzf").arg(&archive).arg("-C").arg(work).status();
         if !unpacked.is_ok_and(|s| s.success()) {
             return Err("couldn't unpack the download".into());

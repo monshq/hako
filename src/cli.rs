@@ -222,7 +222,7 @@ fn proton() -> Result<(), String> {
         return print(&format!("{} is the newest, and installed\n", latest.name));
     }
     print(&format!("Installing {}…\n", latest.name))?;
-    launcher.install_proton(&latest)?;
+    launcher.install_proton(&latest, &mut |_| ())?;
     print("Done\n")
 }
 

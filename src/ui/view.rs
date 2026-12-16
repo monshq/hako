@@ -6,7 +6,7 @@ use rune_kit::{
     Toast, ToastRegion,
 };
 
-use super::{effects, panels, Load, LogWindow, Notice, State};
+use super::{effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
 use crate::filter::Category;
 use crate::folders;
 use crate::library::Game;
@@ -15,6 +15,7 @@ use crate::settings::Sort;
 
 pub(super) const GRID: &str = "grid";
 pub(super) const SEARCH: &str = "search";
+pub(super) const STAGE: &str = "stage";
 
 /// Width over height, as `wingame sync` makes covers.
 pub(super) const COVER_RATIO: f32 = 3.0 / 4.0;
@@ -76,10 +77,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .preserve_focus_on_press(true)
-        .children(backdrop(s, &k))
-        .child(page)
+        // Dialogs close off only what's in the stage, so notices stay usable above them.
+        .child(el().key(STAGE).w_full().h_full().children(backdrop(s, &k)).child(page).children(layer))
         .child(notices(s, &k))
-        .children(layer)
 }
 
 /// The selected cover, blurred and dimmed towards the bottom, cross-fading to the next one.
@@ -393,7 +393,11 @@ fn message(k: &Kit, lead: Option<El>, title: &str, detail: &str, action: Option<
 }
 
 fn notices(s: &State, k: &Kit) -> El {
-    let working = s.jobs.iter().map(|job| {
+    // The settings show these two themselves.
+    let in_settings = matches!(s.panel, Some(Panel::Settings(_)));
+    let proton = (s.proton.runs() && !in_settings).then(|| "Installing GE-Proton".to_owned());
+    let jobs = s.jobs.iter().filter(|job| !in_settings || *job != panels::LOOKING);
+    let working = jobs.chain(&proton).map(|job| {
         Toast::new(format!("job-{job}"), format!("{job}…")).lead(Spinner::new().build(k)).build(k)
     });
     working.chain(s.notices.iter().map(|n| notice(n, s.library.get(&n.slug).is_some(), k))).fold(ToastRegion::new(), ToastRegion::toast).build(k)
@@ -436,6 +440,7 @@ fn log_dialog(s: &State, log: &LogWindow, (width, height): (f32, f32), k: &Kit, 
     let close = Button::new("Close").variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.log = None).build(k);
     Dialog::new("log", &log.title)
         .open(true)
+        .modal_scope(STAGE)
         .width((width - 48.0).min(900.0))
         .height(height)
         .child(lines)

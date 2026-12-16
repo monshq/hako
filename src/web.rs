@@ -1,6 +1,7 @@
 //! The few requests the app makes: cover art from Steam, Proton builds from GitHub.
 
 use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -30,15 +31,45 @@ pub fn json(url: &str) -> Result<Value, String> {
     serde_json::from_str(&text(url)?).map_err(|e| format!("{url}: {e}"))
 }
 
-/// For large files: as long as it takes.
-pub fn download(url: &str, to: &Path) -> Result<(), String> {
+/// For large files: as long as it takes. Tells `progress` how many bytes are there so far.
+pub fn download(url: &str, to: &Path, progress: &mut dyn FnMut(u64)) -> Result<(), String> {
     let mut body = get(url, None)?;
     let mut file = File::create(to).map_err(|e| e.to_string())?;
-    std::io::copy(&mut body.as_reader(), &mut file).map(|_| ()).map_err(|e| format!("{url}: {e}"))
+    copy(&mut body.as_reader(), &mut file, progress).map_err(|e| format!("{url}: {e}"))
+}
+
+fn copy(from: &mut impl Read, to: &mut impl Write, progress: &mut dyn FnMut(u64)) -> io::Result<()> {
+    let (mut buffer, mut done) = (vec![0; 256 * 1024], 0);
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                to.write_all(&buffer[..n])?;
+                done += n as u64;
+                progress(done);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Escapes text for use in a URL's query.
 pub fn escape(text: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
     text.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copying_tells_how_far_it_is() {
+        let from = vec![7_u8; 600_000];
+        let (mut to, mut told) = (Vec::new(), Vec::new());
+        copy(&mut from.as_slice(), &mut to, &mut |done| told.push(done)).unwrap();
+        assert_eq!(to, from);
+        assert!(told.len() > 1 && told.is_sorted() && told.last() == Some(&600_000));
+    }
 }

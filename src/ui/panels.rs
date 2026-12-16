@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, Field, Kit, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
+    Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, Field, Kit, Progress, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
 };
 
-use super::State;
-use super::view::COVER_RATIO;
+use super::{Notice, ProtonUpdate, State};
+use super::view::{COVER_RATIO, STAGE};
 use super::backend::Place;
 use crate::add::Proposal;
 use crate::cards;
@@ -19,6 +19,7 @@ use crate::filter::Category;
 use crate::folders;
 use crate::launch::{is_native, window_id};
 use crate::library::Game;
+use crate::proton::Step;
 use crate::playtime::{self, Records};
 use crate::settings::{Agent, GameFolder, Llm};
 use crate::uninstall::{self, Choice, Plan};
@@ -121,6 +122,9 @@ impl State {
         let categories = self.settings.game_folders.iter().map(category).collect();
         let desk = Desk { name, workspaces, categories, models: ComboboxState::default() };
         self.panel = Some(Panel::Settings(desk));
+        if !self.proton.runs() {
+            self.proton = ProtonUpdate::Idle; // How the last one went is old news by now.
+        }
         if self.settings.llm.as_ref().is_some_and(|llm| self.models.get(&llm.program).is_none_or(|m| m.list.is_empty())) {
             self.list_models(false);
         }
@@ -231,7 +235,7 @@ pub(super) fn add_game(_: &mut State, tx: &mut Tx) {
     pick_folder(false, tx);
 }
 
-const LOOKING: &str = "Looking for new games";
+pub(super) const LOOKING: &str = "Looking for new games";
 
 impl State {
     /// The open settings, for their own controls.
@@ -317,9 +321,30 @@ impl State {
         self.found = Some(Review { games: games.into_iter().map(row).collect(), trouble });
     }
 
-    /// Shows new games once nothing else is open. Returns whether it did.
+    fn update_proton(&mut self) {
+        if let Some(backend) = &self.backend && !self.proton.runs() {
+            self.proton = ProtonUpdate::Asking;
+            backend.update_proton();
+        }
+    }
+
+    /// The settings show how it went. With them closed, a notice does.
+    pub(super) fn proton_done(&mut self, result: Result<String, String>) {
+        const JOB: &str = "Updating GE-Proton";
+        if !matches!(self.panel, Some(Panel::Settings(_))) {
+            match &result {
+                Ok(news) => self.tell(JOB, news.clone()),
+                Err(e) => self.notices.push(Notice { slug: JOB.into(), title: format!("{JOB} failed"), detail: e.clone(), failed: true, until: None }),
+            }
+        }
+        self.proton = ProtonUpdate::Done(result);
+    }
+
+    /// Shows new games, in place of the settings if those are open. Anything else is finished
+    /// first. Returns whether it did.
     pub(super) fn offer_found(&mut self) -> bool {
-        if self.panel.is_some() || self.log.is_some() || self.menu.is_some() {
+        let busy = !matches!(self.panel, None | Some(Panel::Settings(_)));
+        if self.found.is_none() || busy || self.log.is_some() || self.menu.is_some() {
             return false;
         }
         self.panel = self.found.take().map(Panel::Review);
@@ -451,6 +476,7 @@ pub(super) fn build(s: &State, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
 fn dialog(key: &str, title: &str, (width, height): (f32, f32), (wide, high): (f32, f32), body: El) -> Dialog {
     Dialog::new(key, title)
         .open(true)
+        .modal_scope(STAGE)
         .width((width - 48.0).min(wide))
         .height((height - 48.0).min(high))
         .body_scrollable(true)
@@ -560,7 +586,9 @@ fn library_section(s: &State, desk: &Desk, k: &Kit) -> El {
         section = section.child(line.child(remove));
     }
     let mut buttons = row().w_full().flex_wrap().gap(8.0).child(Button::new("Add folder…").on_press(|_: &mut State, tx: &mut Tx| pick_folder(true, tx)).build(k));
-    if !s.settings.game_folders.is_empty() {
+    if s.jobs.contains(LOOKING) {
+        buttons = buttons.child(el().px(8.0).child(working(k, &format!("{LOOKING}…"))));
+    } else if !s.settings.game_folders.is_empty() {
         buttons = buttons.child(Button::new("Look for new games").on_press(|s: &mut State| s.look_everywhere()).build(k));
     }
     let import = |s: &mut State| {
@@ -626,20 +654,34 @@ fn llm_section(s: &State, desk: &Desk, k: &Kit, menus: &mut Vec<El>) -> El {
     }
 }
 
+/// What's going on, where a button was.
+fn working(k: &Kit, words: &str) -> El {
+    row().gap(12.0).center_y().child(Spinner::new().build(k)).child(text(words).font(k.ty.ui).color(k.c.text_base))
+}
+
 fn proton_section(s: &State, k: &Kit) -> El {
     let newest = s.backend.as_ref().and_then(|b| b.launcher().installed_protons().pop());
     let newest = newest.map_or("None is installed.".to_owned(), |n| format!("The newest installed is {n}."));
     let words = format!("{newest} Games use the newest one unless their page says otherwise, so an update changes it for them all.");
-    let update = |s: &mut State| {
-        s.job("Updating GE-Proton", |launcher| {
-            let latest = crate::proton::latest()?;
-            if !launcher.wants(&latest) {
-                return Ok(format!("{} is the newest already", latest.name));
-            }
-            launcher.install_proton(&latest).map(|()| format!("Installed {}", latest.name))
-        });
-    };
-    section(k, "GE-Proton").child(note(k, &words)).child(row().child(Button::new("Install the newest").on_press(update).build(k)))
+    let section = section(k, "GE-Proton").child(note(k, &words));
+    let button = |label: &str| row().child(Button::new(label).on_press(|s: &mut State| s.update_proton()).build(k).key("update-proton"));
+    match &s.proton {
+        ProtonUpdate::Idle => section.child(button("Install the newest")),
+        ProtonUpdate::Asking => section.child(working(k, "Looking for the newest build…")),
+        ProtonUpdate::Installing(name, Step::Downloading { done, size }) => {
+            let (words, part) = match size {
+                0 => (folders::readable(*done), None),
+                _ => (format!("{} of {}", folders::readable(*done), folders::readable(*size)), Some(*done as f32 / *size as f32)),
+            };
+            section.child(Progress::new(part).label(format!("Downloading {name}")).show_value().value_text(words).build(k))
+        }
+        ProtonUpdate::Installing(name, Step::Checking) => section.child(working(k, &format!("Checking {name}…"))),
+        ProtonUpdate::Installing(name, Step::Unpacking) => section.child(working(k, &format!("Unpacking {name}…"))),
+        ProtonUpdate::Done(Ok(news)) => section.child(text(news).w_full().wrap().font(k.ty.ui).color(k.c.text_base)),
+        ProtonUpdate::Done(Err(problem)) => {
+            section.child(Callout::danger().title("That didn't work").description(problem).build(k)).child(button("Try again"))
+        }
+    }
 }
 
 fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {

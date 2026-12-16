@@ -22,6 +22,7 @@ use crate::launch::Launcher;
 use crate::library::{Cover, Game, Library};
 use crate::playtime::Played;
 use crate::process::{Exit, Runner};
+use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
 use backend::{Backend, Event};
 use panels::{Panel, Review};
@@ -69,6 +70,7 @@ pub struct State {
     settings: Settings,
     /// What each LLM program offers.
     models: BTreeMap<Agent, Models>,
+    proton: ProtonUpdate,
     played: HashMap<String, Played>,
     /// Bytes on disk, for the games that are there.
     sizes: HashMap<String, u64>,
@@ -81,6 +83,23 @@ pub struct State {
     snap: bool,
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
+}
+
+/// What the settings show about installing GE-Proton.
+#[derive(Debug, Default)]
+enum ProtonUpdate {
+    #[default]
+    Idle,
+    /// Asking which build is the newest.
+    Asking,
+    Installing(String, Step),
+    Done(Result<String, String>),
+}
+
+impl ProtonUpdate {
+    fn runs(&self) -> bool {
+        matches!(self, ProtonUpdate::Asking | ProtonUpdate::Installing(..))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -161,6 +180,7 @@ impl State {
             found: None,
             settings: Settings::default(),
             models: BTreeMap::new(),
+            proton: ProtonUpdate::default(),
             played: HashMap::new(),
             sizes: HashMap::new(),
             menu: None,
@@ -516,6 +536,8 @@ impl State {
                 self.resort();
             }
             Event::Found { games, without, trouble } => self.found(games, &without, trouble),
+            Event::Proton { name, step } => self.proton = ProtonUpdate::Installing(name, step),
+            Event::ProtonDone(result) => self.proton_done(result),
             Event::Models { agent, models } => {
                 let known = self.models.entry(agent).or_default();
                 known.asking = false;
