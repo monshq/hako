@@ -17,6 +17,13 @@ target/release/hako
 target/release/hako help # the terminal commands: run, stop, list, add, scan, install, set, …
 ```
 
+To install it for your user, with a `.desktop` file and an icon (needs [just](https://just.systems)):
+
+```sh
+just install               # into ~/.local; elsewhere with `just prefix=/some/folder install`
+just uninstall             # games and settings stay
+```
+
 | Where | What |
 | --- | --- |
 | `~/.config/wingame/*.conf` | the games |

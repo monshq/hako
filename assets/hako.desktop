@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=hako
+GenericName=Game Launcher
+Comment=Launch Windows and native games
+Exec=hako
+Icon=hako
+Terminal=false
+Categories=Game;
+Keywords=games;launcher;library;proton;wine;
+StartupNotify=false
+StartupWMClass=hako
