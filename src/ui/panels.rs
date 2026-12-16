@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Checkbox, Dialog, Field, Kit, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
+    Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, Field, Kit, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
 };
 
 use super::State;
@@ -14,6 +14,7 @@ use crate::add::Proposal;
 use crate::cards;
 use crate::curate::Change;
 use crate::desktop;
+use crate::discover::Model;
 use crate::filter::Category;
 use crate::folders;
 use crate::launch::{is_native, window_id};
@@ -36,9 +37,10 @@ pub(super) struct Desk {
     /// Its name, if it's one that can move windows for us.
     name: Option<&'static str>,
     workspaces: Vec<String>,
-    /// The category of each folder in the settings, and the LLM's model, while they're edited.
+    /// The category of each folder in the settings while it's edited.
     categories: Vec<TextEdit>,
-    model: TextEdit,
+    /// The list of models to choose from.
+    models: ComboboxState,
 }
 
 /// A folder someone picked, before anything is done with it.
@@ -117,9 +119,11 @@ impl State {
         };
         let category = |f: &GameFolder| TextEdit::new(f.category.as_deref().unwrap_or_default());
         let categories = self.settings.game_folders.iter().map(category).collect();
-        let model = TextEdit::new(self.settings.llm.as_ref().map_or("", |llm| &llm.model));
-        let desk = Desk { name, workspaces, categories, model };
+        let desk = Desk { name, workspaces, categories, models: ComboboxState::default() };
         self.panel = Some(Panel::Settings(desk));
+        if self.settings.llm.as_ref().is_some_and(|llm| self.models.get(&llm.program).is_none_or(|m| m.list.is_empty())) {
+            self.list_models(false);
+        }
     }
 
     pub(super) fn open_game(&mut self, slug: &str) {
@@ -235,6 +239,16 @@ impl State {
         match &mut self.panel {
             Some(Panel::Settings(desk)) => desk,
             _ => unreachable!("a control of the settings without the settings"),
+        }
+    }
+
+    /// Asks the chosen LLM program for its models, unless it's being asked already.
+    fn list_models(&mut self, refresh: bool) {
+        let Some((agent, backend)) = self.settings.llm.as_ref().map(|llm| llm.program).zip(self.backend.as_ref()) else { return };
+        let models = self.models.entry(agent).or_default();
+        if !models.asking {
+            (models.asking, models.trouble) = (true, None);
+            backend.list_models(agent, refresh);
         }
     }
 
@@ -454,11 +468,13 @@ fn note(k: &Kit, words: &str) -> El {
 }
 
 fn settings(s: &State, desk: &Desk, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
-    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, desk, k)).child(llm_section(s, desk, k)).child(proton_section(s, k));
+    let mut menus = Vec::new();
+    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, desk, k)).child(llm_section(s, desk, k, &mut menus)).child(proton_section(s, k));
     let close = Button::new("Close").variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.panel = None).build(k);
     dialog("settings-panel", "Settings", size, (640.0, 760.0), body)
         .footer(row().w_full().justify_end().child(close))
         .build(k, layer);
+    layer.extend(menus);
 }
 
 /// A rule for niri that does what the setting does, only better.
@@ -559,34 +575,55 @@ fn library_section(s: &State, desk: &Desk, k: &Kit) -> El {
     section.child(buttons.child(Button::new("Import playtime from Lutris").on_press(import).build(k)))
 }
 
-fn llm_section(s: &State, desk: &Desk, k: &Kit) -> El {
-    let choices = [None, Some(Agent::Claude), Some(Agent::Opencode)];
-    let current = s.settings.llm.as_ref().map(|llm| llm.program);
-    let labels = choices.map(|agent| agent.map_or("None", Agent::label));
-    let pick = move |s: &mut State, i: usize, _: &mut Tx| {
-        // Each spells its models its own way.
-        s.desk().model = TextEdit::new("");
-        s.change_settings(|s| s.llm = choices[i].map(|program| Llm { program, model: String::new() }));
+fn llm_section(s: &State, desk: &Desk, k: &Kit, menus: &mut Vec<El>) -> El {
+    let current = s.settings.llm.as_ref();
+    let labels: Vec<&str> = std::iter::once("None").chain(Agent::ALL.map(Agent::label)).collect();
+    let picked = current.and_then(|llm| Agent::ALL.iter().position(|a| *a == llm.program)).map_or(0, |i| i + 1);
+    let pick = |s: &mut State, i: usize, _: &mut Tx| {
+        let program = i.checked_sub(1).map(|i| Agent::ALL[i]);
+        if program != s.settings.llm.as_ref().map(|llm| llm.program) {
+            // Each has models of its own.
+            s.change_settings(|s| s.llm = program.map(|program| Llm { program, model: String::new() }));
+            s.list_models(false);
+        }
     };
-    let control = SegmentedControl::new(&labels, choices.iter().position(|c| *c == current)).key("llm").label("LLM").fit().on_pick(pick);
+    let control = SegmentedControl::new(&labels, Some(picked)).key("llm").label("LLM").fit().on_pick(pick);
     let words = "Checks new games before they're added: their titles, what starts them, covers, and where their saves are. \
                  It can only read in the folders searched, and search the web. What it reads goes to whoever runs the model.";
     let section = section(k, "LLM for new games").child(note(k, words)).child(row().child(control.build(k)));
-    let example = match current {
-        None => return section,
-        Some(Agent::Claude) => "As “claude --model” takes it",
-        Some(Agent::Opencode) => "As provider/model; “opencode models” lists them, also local ones",
-    };
-    let model = TextInput::new(&desk.model)
+    let Some(llm) = current else { return section };
+    let listed = s.models.get(&llm.program);
+    let mut options = vec![ComboboxOption::new("", "Its default")];
+    if let Some(models) = listed {
+        let option = |m: &Model| ComboboxOption::new(&m.id, &m.name).detail(if m.id == m.name { "" } else { &m.id });
+        options.extend(models.list.iter().map(option));
+    }
+    // One that isn't offered, or not yet, is still shown as what it is.
+    if !options.iter().any(|o| o.id == llm.model) {
+        options.push(ComboboxOption::new(&llm.model, &llm.model));
+    }
+    let models = Combobox::new("models", &desk.models, &options, |s: &mut State| &mut s.desk().models)
         .label("Model")
-        .placeholder("Its default")
-        .width(None)
-        .on_edit(|s: &mut State| &mut s.desk().model)
-        .on_change(|s: &mut State, _: &mut Tx| {
-            let model = s.desk().model.text.trim().to_owned();
+        .current(Some(&llm.model))
+        .search_placeholder("Search models")
+        .empty_message("No such model")
+        .width(340.0)
+        .on_choose(|s: &mut State, model: &str, _: &mut Tx| {
+            let model = model.to_owned();
             s.change_settings(|s| s.llm = s.llm.take().map(|llm| Llm { model, ..llm }));
-        });
-    section.child(Field::new().label("Model").suffix(example).control(model.build(k)).build(k))
+        })
+        .build(k, menus);
+    let asking = listed.is_some_and(|m| m.asking);
+    let refresh = Button::new("Refresh").variant(ButtonVariant::Neutral).disabled(asking).on_press(|s: &mut State| s.list_models(true));
+    let mut line = row().w_full().gap(8.0).center_y().child(models).child(refresh.build(k).key("refresh-models"));
+    if asking {
+        line = line.child(Spinner::new().build(k));
+    }
+    let section = section.child(Field::new().label("Model").control(line).build(k));
+    match listed.and_then(|m| m.trouble.as_ref()) {
+        Some(problem) => section.child(Callout::warning().title("Couldn't list the models").description(problem).build(k)),
+        None => section,
+    }
 }
 
 fn proton_section(s: &State, k: &Kit) -> El {

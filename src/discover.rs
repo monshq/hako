@@ -19,13 +19,90 @@ const AT_ONCE: usize = 6;
 /// The longest to wait for the answer to one question.
 const PATIENCE: Duration = Duration::from_secs(20 * 60);
 
+/// A model to choose from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Model {
+    /// What the program calls it.
+    pub id: String,
+    pub name: String,
+}
+
 impl Agent {
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Opencode];
+
     pub fn label(self) -> &'static str {
         match self {
             Agent::Claude => "Claude Code",
+            Agent::Codex => "Codex",
             Agent::Opencode => "OpenCode",
         }
     }
+
+    fn program(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::Opencode => "opencode",
+        }
+    }
+
+    /// The command that lists models, and what to tell it. None of them asks a model anything.
+    fn listing(self, refresh: bool) -> (Command, &'static str) {
+        let mut command = Command::new(self.program());
+        match self {
+            // It has no command for this, but greets programs that drive it with the list.
+            Agent::Claude => {
+                command.args(CLAUDE_APART).args(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+                return (command, "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n");
+            }
+            // Brings its list up to date by itself.
+            Agent::Codex => command.args(["debug", "models"]),
+            Agent::Opencode => command.arg("models").args(refresh.then_some("--refresh")),
+        };
+        (command, "")
+    }
+
+    fn parse_models(self, listing: &str) -> Vec<Model> {
+        let models = |list: &Value, id: &str, name: &str| -> Vec<Model> {
+            let model = |m: &Value| Some(Model { id: m[id].as_str()?.into(), name: m[name].as_str()?.into() });
+            list.as_array().into_iter().flatten().filter(|m| m["visibility"] != "hide").filter_map(model).collect()
+        };
+        match self {
+            Agent::Claude => {
+                let replies = listing.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+                let mut lists = replies.map(|r| models(&r["response"]["response"]["models"], "value", "displayName"));
+                let mut list = lists.find(|l| !l.is_empty()).unwrap_or_default();
+                list.retain(|m| m.id != "default"); // We have that one for all of them.
+                list
+            }
+            Agent::Codex => {
+                let catalog: Value = serde_json::from_str(listing).unwrap_or_default();
+                models(&catalog["models"], "slug", "display_name")
+            }
+            Agent::Opencode => {
+                let ids = listing.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(' '));
+                ids.map(|id| Model { id: id.into(), name: id.into() }).collect()
+            }
+        }
+    }
+}
+
+/// Runs Claude Code without the user's settings, servers and history.
+const CLAUDE_APART: [&str; 4] = ["-p", "--restricted", "--strict-mcp-config", "--no-session-persistence"];
+
+/// Lets Codex's commands read the folder it's started in and the system's programs, and nothing
+/// else. Its own "read-only" mode would let them read every file there is.
+fn codex_permissions() -> [String; 2] {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let program = std::env::split_paths(&path).map(|p| p.join("codex")).find_map(|p| p.canonicalize().ok());
+    // It starts itself inside its sandbox, from a package beside the one with the launcher.
+    let package = |p: &PathBuf| p.ancestors().find(|a| a.file_name().is_some_and(|n| n == "@openai")).map(Path::to_owned);
+    let itself = program.map(|p| package(&p).unwrap_or(p));
+    let own = itself.map(|p| format!(",{}=\"read\"", json!(p))).unwrap_or_default();
+    [
+        "default_permissions=\"gameui\"".to_owned(),
+        format!("permissions.gameui.filesystem={{\":minimal\"=\"read\",\":workspace_roots\"={{\".\"=\"read\"}}{own}}}"),
+    ]
 }
 
 impl Llm {
@@ -37,20 +114,27 @@ impl Llm {
     /// The command that reads a question from its input and prints the answer. It can't write files,
     /// run programs, or read outside the folder it's started in.
     fn command(&self) -> Command {
-        let mut command;
+        let mut command = Command::new(self.program.program());
         match self.program {
             Agent::Claude => {
                 const TOOLS: &str = "Read,Glob,Grep,WebSearch,WebFetch";
-                command = Command::new("claude");
-                command.args(["-p", "--restricted", "--strict-mcp-config", "--no-session-persistence"]);
-                command.args(["--tools", TOOLS, "--allowedTools", TOOLS]);
+                command.args(CLAUDE_APART).args(["--tools", TOOLS, "--allowedTools", TOOLS]);
+            }
+            Agent::Codex => {
+                command.args(["exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"]);
+                command.args(["--color", "never", "-c", "web_search=\"live\""]);
+                for permission in codex_permissions() {
+                    command.args(["-c", &permission]);
+                }
+                for feature in ["apps", "plugins", "browser_use", "computer_use", "in_app_browser", "multi_agent", "image_generation"] {
+                    command.args(["--disable", feature]);
+                }
             }
             Agent::Opencode => {
                 let allowed = json!({ "permission": {
                     "*": "deny", "read": "allow", "glob": "allow", "grep": "allow", "list": "allow",
                     "websearch": "allow", "webfetch": "allow",
                 }});
-                command = Command::new("opencode");
                 command.arg("run").env("OPENCODE_CONFIG_CONTENT", allowed.to_string()).env("OPENCODE_ENABLE_EXA", "1");
             }
         }
@@ -67,47 +151,59 @@ impl Launcher {
     pub fn consult(&self, folder: &Path, games: &mut [Proposal]) -> Result<(), String> {
         let Some(llm) = &self.settings.llm else { return Ok(()) };
         for some in games.chunks_mut(AT_ONCE) {
-            let answer = self.ask(llm.command(), folder, &question(some), PATIENCE)?;
+            let answer = ask(llm.command(), folder, &question(some), &self.dirs.data.join("llm"), PATIENCE)?;
             apply(&answer, some)?;
         }
         Ok(())
     }
 
-    fn ask(&self, mut command: Command, folder: &Path, question: &str, patience: Duration) -> Result<String, String> {
-        let program = command.get_program().to_string_lossy().into_owned();
-        let files = self.dirs.data.join("llm");
-        let told = |e: std::io::Error| format!("{program}: {e}");
-        fs::create_dir_all(&files).map_err(told)?;
-        let file = |name: &str| files.join(name);
-        fs::write(file("question.md"), question).map_err(told)?;
-        command.current_dir(folder).stdin(File::open(file("question.md")).map_err(told)?);
-        command.stdout(File::create(file("answer.md")).map_err(told)?).stderr(File::create(file("errors.log")).map_err(told)?);
-        // A group of its own, so that everything it started can be ended with it.
-        let mut child = command.process_group(0).spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => format!("{program} isn't installed"),
-            _ => told(e),
-        })?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait().map_err(told)? {
-                break status;
-            }
-            if start.elapsed() > patience {
-                let group = format!("-{}", child.id());
-                Command::new("kill").args(["-9", "--", &group]).stderr(Stdio::null()).status().ok();
-                child.wait().ok();
-                return Err(format!("{program} didn't answer within {} minutes", patience.as_secs() / 60));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let answer = fs::read_to_string(file("answer.md")).map_err(told)?;
-        if !status.success() {
-            let errors = fs::read_to_string(file("errors.log")).unwrap_or_default();
-            let said = errors.lines().chain(answer.lines()).rfind(|l| !l.trim().is_empty()).unwrap_or("no reason given").to_owned();
-            return Err(format!("{program} failed: {said}"));
-        }
-        Ok(answer)
+    /// The models a program offers. `refresh` makes it look for new ones where it otherwise wouldn't.
+    pub fn models(&self, agent: Agent, refresh: bool) -> Result<Vec<Model>, String> {
+        let files = self.dirs.data.join("llm").join(agent.program());
+        fs::create_dir_all(&files).map_err(|e| e.to_string())?;
+        let (command, input) = agent.listing(refresh);
+        let listing = ask(command, &files, input, &files, Duration::from_secs(60));
+        fs::remove_dir_all(&files).ok();
+        let models = agent.parse_models(&listing?);
+        if models.is_empty() { Err(format!("{} named no models", agent.label())) } else { Ok(models) }
     }
+}
+
+/// Runs a command in `folder`, with `question` as its input, and returns what it prints. Both are
+/// kept in `files`.
+fn ask(mut command: Command, folder: &Path, question: &str, files: &Path, patience: Duration) -> Result<String, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let told = |e: std::io::Error| format!("{program}: {e}");
+    fs::create_dir_all(files).map_err(told)?;
+    let file = |name: &str| files.join(name);
+    fs::write(file("question.md"), question).map_err(told)?;
+    command.current_dir(folder).stdin(File::open(file("question.md")).map_err(told)?);
+    command.stdout(File::create(file("answer.md")).map_err(told)?).stderr(File::create(file("errors.log")).map_err(told)?);
+    // A group of its own, so that everything it started can be ended with it.
+    let mut child = command.process_group(0).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} isn't installed"),
+        _ => told(e),
+    })?;
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(told)? {
+            break status;
+        }
+        if start.elapsed() > patience {
+            let group = format!("-{}", child.id());
+            Command::new("kill").args(["-9", "--", &group]).stderr(Stdio::null()).status().ok();
+            child.wait().ok();
+            return Err(format!("{program} didn't answer within {} min", patience.as_secs().div_ceil(60)));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let answer = fs::read_to_string(file("answer.md")).map_err(told)?;
+    if !status.success() {
+        let errors = fs::read_to_string(file("errors.log")).unwrap_or_default();
+        let said = errors.lines().chain(answer.lines()).rfind(|l| !l.trim().is_empty()).unwrap_or("no reason given").to_owned();
+        return Err(format!("{program} failed: {said}"));
+    }
+    Ok(answer)
 }
 
 fn question(games: &[Proposal]) -> String {
@@ -217,6 +313,19 @@ Anything else [let me know]?"#;
     }
 
     #[test]
+    fn each_program_lists_models_its_own_way() {
+        let ids = |agent: Agent, listing: &str| agent.parse_models(listing).into_iter().map(|m| (m.id, m.name)).collect::<Vec<_>>();
+        let pair = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        let claude = "{\"type\":\"system\"}\n{\"type\":\"control_response\",\"response\":{\"response\":{\"models\":[\
+            {\"value\":\"default\",\"displayName\":\"Default\"},{\"value\":\"small\",\"displayName\":\"Small 5\"}]}}}\n";
+        assert_eq!(ids(Agent::Claude, claude), [pair("small", "Small 5")]);
+        let codex = r#"{"models":[{"slug":"a","display_name":"A","visibility":"list"},{"slug":"b","display_name":"B","visibility":"hide"}]}"#;
+        assert_eq!(ids(Agent::Codex, codex), [pair("a", "A")]);
+        assert_eq!(ids(Agent::Opencode, "local/qwen\nModels cache refreshed\nx/y/z\n"), [pair("local/qwen", "local/qwen"), pair("x/y/z", "x/y/z")]);
+        assert!(Agent::ALL.iter().all(|a| a.parse_models("oops").is_empty()));
+    }
+
+    #[test]
     fn the_question_goes_in_and_the_answer_comes_out() {
         let s = Setup::new();
         let game = game(&s.dir.path().join("Moss"));
@@ -225,13 +334,13 @@ Anything else [let me know]?"#;
             command.args(["-c", script]);
             command
         };
-        let ask = |script: &str, patience: u64| s.launcher.ask(sh(script), &game.dir, &question(std::slice::from_ref(&game)), Duration::from_secs(patience));
+        let ask = |script: &str, patience: u64| super::ask(sh(script), &game.dir, &question(std::slice::from_ref(&game)), &s.dir.path().join("llm"), Duration::from_secs(patience));
         let echoed = ask("cat; pwd", 60).unwrap();
         assert!(echoed.contains(r#""exe":"moss.exe""#) && echoed.contains(r#""notes.txt""#), "{echoed}");
         assert!(echoed.ends_with("/Moss\n"), "it runs where it may read");
         assert!(ask("echo oops >&2; exit 3", 60).unwrap_err().ends_with("failed: oops"));
         assert!(ask("sleep 30 & wait", 0).unwrap_err().contains("didn't answer"));
-        let missing = s.launcher.ask(Command::new("no-such-llm"), &game.dir, "", PATIENCE);
+        let missing = super::ask(Command::new("no-such-llm"), &game.dir, "", &s.dir.path().join("llm"), PATIENCE);
         assert!(missing.unwrap_err().contains("isn't installed"));
     }
 }

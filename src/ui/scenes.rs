@@ -1,7 +1,8 @@
 //! States for headless snapshots (`--scene NAME`). They load whatever library the environment
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
-use super::{Load, Notice, State};
+use super::{Load, Models, Notice, State};
+use crate::discover::Model;
 use crate::filter::Category;
 use crate::library;
 use crate::playtime::Records;
@@ -49,6 +50,9 @@ pub(super) const SCENES: &[Scene] = &[
     ("settings", |s| {
         load(s);
         s.settings.llm = Some(Llm { program: Agent::Opencode, model: "local/example".into() });
+        let model = |id: &str| Model { id: id.into(), name: id.into() };
+        let list = ["local/example", "local/other", "else/large"].map(model).into();
+        s.models.insert(Agent::Opencode, Models { list, ..Models::default() });
         s.settings.game_folders = vec![GameFolder { path: "/games".into(), category: Some("Puzzle".into()) }];
         s.open_settings();
     }),

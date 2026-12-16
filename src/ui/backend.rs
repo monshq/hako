@@ -12,12 +12,13 @@ use rune::Waker;
 
 use crate::add::{Looked, Proposal};
 use crate::desktop;
+use crate::discover::Model;
 use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
-use crate::settings::{GameFolder, Settings, write_whole};
+use crate::settings::{Agent, GameFolder, Settings, write_whole};
 use crate::uninstall::Plan;
 
 /// How often to look for games started or closed outside this app.
@@ -41,6 +42,8 @@ pub enum Event {
     /// New games to look over before they're added, the folders without any, and what went wrong
     /// with the LLM.
     Found { games: Vec<Proposal>, without: Vec<String>, trouble: Option<String> },
+    /// The models a program offers.
+    Models { agent: Agent, models: Result<Vec<Model>, String> },
     /// A background job ended, with what to tell about it.
     Done { job: String, result: Result<String, String> },
 }
@@ -176,6 +179,14 @@ impl Backend {
                 }
             }
             reports.send(Event::Found { games, without, trouble });
+        });
+    }
+
+    pub fn list_models(&self, agent: Agent, refresh: bool) {
+        let (launcher, reports) = (self.launcher.clone(), self.reports.clone());
+        thread::spawn(move || {
+            let models = launcher.models(agent, refresh);
+            reports.send(Event::Models { agent, models });
         });
     }
 

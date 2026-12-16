@@ -315,6 +315,46 @@ fn a_new_folder_takes_a_category_and_shows_its_games_before_adding_any() {
 }
 
 #[test]
+fn models_are_listed_for_the_chosen_program_and_picked_from_the_settings() {
+    let mut w = Window::open();
+    let model = |id: &str| Model { id: id.into(), name: format!("The {id}") };
+    w.rt.update(|s, _| {
+        s.settings.llm = Some(crate::settings::Llm { program: Agent::Codex, model: String::new() });
+        // As if listed already, so that nothing is run here.
+        s.models.insert(Agent::Codex, Models { list: vec![model("small"), model("large")], ..Models::default() });
+        s.open_settings();
+    });
+    for _ in 0..30 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    w.rt.update(|_, tx| tx.scroll_into_view("refresh-models"));
+    for _ in 0..90 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    w.rt.update(|s, _| {
+        s.handle(Event::Models { agent: Agent::Codex, models: Err("offline".into()) });
+    });
+    let models = &w.rt.state.models[&Agent::Codex];
+    assert!(models.list.len() == 2 && models.trouble.is_some(), "a failed refresh keeps the list");
+    for _ in 0..30 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = w.rt.find("models-trigger").expect("the selector is there");
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_up(x, y);
+    for _ in 0..30 {
+        w.rt.frame(1.0 / 60.0);
+    }
+    w.type_text("large");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.settings.llm.as_ref().unwrap().model, "large");
+    let saved = w.rt.state.backend.as_ref().unwrap().launcher().dirs.settings();
+    assert_eq!(saved.llm.unwrap().model, "large");
+    assert!(w.rt.state.panel.is_some() && w.rt.state.search.text.is_empty(), "only the list closes");
+}
+
+#[test]
 fn uninstalling_asks_first() {
     let mut w = Window::open();
     w.rt.update(|s, _| s.open_uninstall("kitefall"));

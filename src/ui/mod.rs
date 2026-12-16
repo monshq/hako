@@ -8,7 +8,7 @@ mod scenes;
 mod view;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,12 +16,13 @@ use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, PointerPress, Surface
 use rune_kit::AnsiLog;
 
 use crate::filter::{self, Category, Filter};
+use crate::discover::Model;
 use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{Cover, Game, Library};
 use crate::playtime::Played;
 use crate::process::{Exit, Runner};
-use crate::settings::{Settings, Sort};
+use crate::settings::{Agent, Settings, Sort};
 use backend::{Backend, Event};
 use panels::{Panel, Review};
 
@@ -66,6 +67,8 @@ pub struct State {
     /// New games to look over, once no other dialog is in the way.
     found: Option<Review>,
     settings: Settings,
+    /// What each LLM program offers.
+    models: BTreeMap<Agent, Models>,
     played: HashMap<String, Played>,
     /// Bytes on disk, for the games that are there.
     sizes: HashMap<String, u64>,
@@ -78,6 +81,14 @@ pub struct State {
     snap: bool,
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
+}
+
+#[derive(Debug, Default)]
+struct Models {
+    list: Vec<Model>,
+    asking: bool,
+    /// Why they couldn't be listed the last time.
+    trouble: Option<String>,
 }
 
 /// Moments on the window's clock.
@@ -149,6 +160,7 @@ impl State {
             panel: None,
             found: None,
             settings: Settings::default(),
+            models: BTreeMap::new(),
             played: HashMap::new(),
             sizes: HashMap::new(),
             menu: None,
@@ -504,6 +516,15 @@ impl State {
                 self.resort();
             }
             Event::Found { games, without, trouble } => self.found(games, &without, trouble),
+            Event::Models { agent, models } => {
+                let known = self.models.entry(agent).or_default();
+                known.asking = false;
+                // What was listed before is better than nothing.
+                match models {
+                    Ok(list) => *known = Models { list, ..Models::default() },
+                    Err(problem) => known.trouble = Some(problem),
+                }
+            }
             Event::Plan { slug, plan } => return self.planned(&slug, plan),
             Event::Done { job, result } => self.done(job, result),
         }

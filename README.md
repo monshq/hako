@@ -39,8 +39,8 @@ also decide which folder a game's size is measured in, which one “Show in file
 uninstalling removes.
 
 With an LLM chosen in the settings, it goes over the list first: it corrects titles and programs, and
-finds covers, Steam ids and save folders. That runs `claude` or `opencode` with any model they know, also
-local ones. It can only read in the folders searched, and search the web; names of games do end up in those
+finds covers, Steam ids and save folders. That runs `claude`, `codex` or `opencode` with any model they
+offer, for OpenCode also local ones. It can only read in the folders searched, and search the web; names of games do end up in those
 searches. What it's told is in `src/discover.md`, and its last question and answer in
 `~/.local/share/gameui/llm`.
 
