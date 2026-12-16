@@ -1,7 +1,7 @@
 # Tidy up a game library
 
-You are fixing game titles and cover images in a personal library managed by the `wingame` script.
-`gameui` (`{{gameui}}`) shows it as a grid of covers. The games are listed as JSON at the end.
+You are fixing game titles and cover images in a personal library managed by `gameui`
+(`{{gameui}}`), which shows it as a grid of covers. The games are listed as JSON at the end.
 
 ## What to fix
 
@@ -33,8 +33,9 @@ game it is, or find no proper art, skip it and say so. Never guess.
 '{{gameui}}' games <slug>...          # the same JSON again, to check the result
 ```
 
-`set` checks the image, keeps its own copy, changes the game's config, and lets `wingame` rebuild the
-art and update Lutris, so it can take some seconds. Run one at a time.
+`set` checks the image, keeps its own copy, changes the game's config and makes the cover again. Given
+only a new name, it also looks for a Steam game of exactly that name and takes its cover, so fix
+titles first and then see which covers are still bad. Run one at a time.
 
 - First show the user a list of the changes you plan, and wait for their OK, unless they already
   told you to go ahead.

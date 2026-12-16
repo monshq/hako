@@ -3,6 +3,8 @@
 //! `library`, `filter`, `process` and `curate` know nothing about the UI; `ui` holds the window and `cli` the
 //! commands beside it.
 
+pub mod add;
+pub mod art;
 pub mod cli;
 pub mod curate;
 pub mod desktop;
@@ -11,5 +13,7 @@ pub mod launch;
 pub mod library;
 pub mod playtime;
 pub mod process;
+pub mod proton;
 pub mod settings;
 pub mod ui;
+pub mod web;

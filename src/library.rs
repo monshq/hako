@@ -180,14 +180,6 @@ pub fn own_program() -> PathBuf {
     }
 }
 
-/// The wingame script: the one on `PATH`, else `~/.local/bin/wingame` (desktop sessions don't
-/// always have that folder on `PATH`).
-pub fn wingame_command() -> OsString {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let on_path = std::env::split_paths(&path).map(|dir| dir.join("wingame")).find(|f| f.is_file());
-    on_path.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".local/bin/wingame")).into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

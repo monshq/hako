@@ -1,20 +1,21 @@
-//! Finding games whose title or cover needs work, and changing those two things. This is the only
-//! part of the app that writes to wingame's configs.
+//! Finding games whose title or cover needs work, and changing what configs say. Together with
+//! `add`, which writes new ones, this is the only part of the app that writes to them.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{Value, json};
 
+use crate::filter::GENERAL;
+use crate::launch::Launcher;
 use crate::library::{self, Game, Library, Paths};
 use crate::settings::write_whole;
 
 /// Covers must be this wide to stay sharp on the widest tile of a 2x display.
 pub const MIN_COVER_WIDTH: usize = 480;
 
-/// Where a game's cover came from. wingame saves all of them at one size, so the picture itself
+/// Where a game's cover came from. they are all saved at one size, so the picture itself
 /// doesn't tell whether it was enlarged from an icon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoverSource {
@@ -22,7 +23,7 @@ pub enum CoverSource {
     /// `COVER=` in the config, with its size if it's a readable image.
     Custom(Option<(usize, usize)>),
     Steam,
-    /// wingame composed it from an icon or a title screen.
+    /// Composed from an icon or a title screen.
     Composed,
 }
 
@@ -32,13 +33,18 @@ impl CoverSource {
         if !game.custom_cover.is_empty() {
             return CoverSource::Custom(image_size(Path::new(&game.custom_cover)));
         }
-        // wingame leaves this stamp out when Steam had no cover for an app id. 480 is the
+        match fs::read_to_string(cover.path.with_file_name(".source")).as_deref() {
+            Ok("steam") => return CoverSource::Steam,
+            Ok("composed") => return CoverSource::Composed,
+            _ => {}
+        }
+        // Made by wingame, which leaves this stamp out when Steam had no cover for an app id. 480 is the
         // placeholder id it doesn't look up.
         let stamped = cover.path.with_file_name(".inputs").is_file();
         if !game.appid.is_empty() && game.appid != "480" && stamped { CoverSource::Steam } else { CoverSource::Composed }
     }
 
-    fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             CoverSource::Missing => "none",
             CoverSource::Custom(_) => "custom",
@@ -90,51 +96,56 @@ pub fn describe(game: &Game) -> Value {
     })
 }
 
-#[derive(Clone, Debug, Default)]
+/// New values for some of a game's settings; `None` leaves one as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
     pub name: Option<String>,
     pub cover: Option<PathBuf>,
+    pub exe: Option<String>,
+    pub appid: Option<String>,
+    pub categories: Option<Vec<String>>,
+    /// "nvidia" or "amd".
+    pub gpu: Option<String>,
+    /// A GE-Proton build, or empty for the newest.
+    pub proton: Option<String>,
     /// Takes covers that are too small or not portrait.
     pub force: bool,
 }
 
-pub struct Curator {
-    pub paths: Paths,
-    /// Our own folder, for covers and the original configs.
-    pub data: PathBuf,
-    pub wingame: std::ffi::OsString,
-}
-
-impl Curator {
-    pub fn from_env() -> Curator {
-        let home = std::env::home_dir().unwrap_or_default();
-        Curator {
-            paths: Paths::from_env(),
-            data: library::xdg("XDG_DATA_HOME", &home, ".local/share").join("gameui"),
-            wingame: library::wingame_command(),
-        }
-    }
-
-    /// Applies `change` to the config of `slug`, then has wingame rebuild its art.
-    pub fn apply(&self, slug: &str, change: &Change) -> io::Result<()> {
-        let library = library::load(&self.paths)?;
-        let game = library.get(slug).ok_or_else(|| missing(&library, slug))?;
-        let mut vars = Vec::new();
+impl Launcher {
+    /// Applies `change` to the config of `slug`, and makes its cover again if that can differ.
+    pub fn change(&self, slug: &str, change: &Change) -> io::Result<()> {
+        let library = library::load(&self.dirs.paths)?;
+        let before = library.get(slug).ok_or_else(|| missing(&library, slug))?;
+        let mut after = before.clone();
         if let Some(name) = &change.name {
-            let name = name.trim();
-            if name.is_empty() || name.chars().any(char::is_control) {
-                return Err(invalid("a name can't be empty or contain line breaks or tabs"));
-            }
-            vars.push(("NAME", name.to_owned()));
+            after.name = name.trim().to_owned();
         }
+        if let Some(exe) = &change.exe {
+            if !Path::new(exe).is_file() {
+                return Err(invalid(&format!("{exe} isn't there")));
+            }
+            after.exe.clone_from(exe);
+        }
+        if let Some(appid) = &change.appid {
+            after.appid = appid.trim().to_owned();
+        }
+        if let Some(categories) = &change.categories {
+            let names = categories.iter().map(|c| c.trim().to_owned());
+            after.categories = names.filter(|c| !c.is_empty() && c.to_lowercase() != GENERAL.to_lowercase()).collect();
+        }
+        after.gpu = change.gpu.clone().unwrap_or(after.gpu);
+        after.proton = change.proton.clone().unwrap_or(after.proton);
+        check(&after)?;
         if let Some(cover) = &change.cover {
             let cover = self.keep_cover(slug, cover, change.force)?;
-            vars.push(("COVER", cover.to_str().ok_or_else(|| invalid("the cover's path isn't UTF-8"))?.to_owned()));
+            after.custom_cover = cover.to_str().ok_or_else(|| invalid("the cover's path isn't UTF-8"))?.to_owned();
         }
-        self.edit(game, &vars)?;
-        let status = Command::new(&self.wingame).args(["art", slug]).status()?;
-        if !status.success() {
-            return Err(io::Error::other(format!("the config is changed, but `wingame art {slug}` failed ({status})")));
+        self.edit(before, &after)?;
+        // Steam is searched by title, and icons come from the program.
+        let matters = |g: &Game| (g.name.clone(), g.appid.clone(), g.exe.clone());
+        if change.cover.is_some() || matters(before) != matters(&after) || before.cover.is_none() {
+            self.make_cover(&after).map_err(|e| io::Error::other(format!("the config is changed, but not the cover: {e}")))?;
         }
         Ok(())
     }
@@ -152,47 +163,74 @@ impl Curator {
         if let Some(problem) = unfit((size.width, size.height)).filter(|_| !force) {
             return Err(invalid(&format!("{}: {problem} (--force takes it anyway)", file.display())));
         }
-        let folder = self.data.join("covers");
+        image::load_from_memory(&bytes).map_err(|e| invalid(&format!("{}: {e}", file.display())))?;
+        let folder = self.dirs.data.join("covers");
         fs::create_dir_all(&folder)?;
         let kept = folder.join(format!("{slug}.{extension}"));
         write_whole(&kept, &bytes)?;
         Ok(kept)
     }
 
-    /// Sets variables in a game's config. Configs are bash, so the result is evaluated and compared:
-    /// unless exactly these variables changed, the file stays as it was.
-    fn edit(&self, game: &Game, vars: &[(&str, String)]) -> io::Result<()> {
-        let file = self.paths.configs.join(format!("{}.conf", game.slug));
+    /// Brings a game's config from `old` to `new`. Configs are bash, so the result is evaluated and
+    /// compared: unless it says exactly what `new` does, the file stays as it was.
+    fn edit(&self, old: &Game, new: &Game) -> io::Result<()> {
+        let game = new;
+        let expected = new;
+        let file = self.dirs.paths.configs.join(format!("{}.conf", game.slug));
         let file = file.canonicalize()?; // A symlink, into a dotfiles repository say, stays one.
         let before = fs::read_to_string(&file)?;
         let mut after = before.clone();
-        let mut expected = game.clone();
-        for (var, value) in vars {
-            after = assign(&after, var, value);
-            match *var {
-                "NAME" => expected.name.clone_from(value),
-                _ => expected.custom_cover.clone_from(value),
+        let list = |items: &[String]| format!("({})", items.iter().map(|i| quote(i)).collect::<Vec<_>>().join(" "));
+        for (var, old, new) in [
+            ("NAME", quote(&old.name), quote(&new.name)),
+            ("EXE", quote(&old.exe), quote(&new.exe)),
+            ("APPID", quote(&old.appid), quote(&new.appid)),
+            ("PROTON", quote(&old.proton), quote(&new.proton)),
+            ("GPU", quote(&old.gpu), quote(&new.gpu)),
+            ("COVER", quote(&old.custom_cover), quote(&new.custom_cover)),
+            ("CATEGORIES", list(&old.categories), list(&new.categories)),
+        ] {
+            if old != new {
+                after = assign(&after, var, &new);
             }
         }
         if after == before {
             return Ok(());
         }
-        let trial = self.data.join("trial");
+        let trial = self.dirs.data.join("trial");
         fs::create_dir_all(&trial)?;
         let trial_file = trial.join(format!("{}.conf", game.slug));
         fs::write(&trial_file, &after)?;
-        let result = library::load(&Paths { configs: trial, cache: self.paths.cache.clone() });
+        let result = library::load(&Paths { configs: trial, cache: self.dirs.paths.cache.clone() });
         fs::remove_file(&trial_file)?;
-        if result?.get(&game.slug) != Some(&expected) {
+        if result?.get(&game.slug) != Some(expected) {
             return Err(invalid(&format!("{} is too unusual to change safely; edit it by hand", file.display())));
         }
-        let backup = self.data.join("original-configs").join(format!("{}.conf", game.slug));
+        let backup = self.dirs.data.join("original-configs").join(format!("{}.conf", game.slug));
         if !backup.exists() {
-            fs::create_dir_all(backup.parent().unwrap_or(&self.data))?;
+            fs::create_dir_all(backup.parent().unwrap_or(&self.dirs.data))?;
             fs::copy(&file, &backup)?;
         }
         write_whole(&file, after.as_bytes())
     }
+}
+
+/// Refuses values that a config could hold but nothing could use.
+fn check(game: &Game) -> io::Result<()> {
+    let texts = [&game.name, &game.exe, &game.appid, &game.proton].into_iter().chain(&game.categories);
+    if texts.into_iter().any(|t| t.chars().any(char::is_control)) {
+        return Err(invalid("names and settings can't contain line breaks or tabs"));
+    }
+    if game.name.is_empty() {
+        return Err(invalid("a name can't be empty"));
+    }
+    if !game.appid.chars().all(|c| c.is_ascii_digit()) {
+        return Err(invalid("a Steam app id is a number"));
+    }
+    if !["nvidia", "amd"].contains(&game.gpu.as_str()) {
+        return Err(invalid("the GPU is either nvidia or amd"));
+    }
+    Ok(())
 }
 
 fn missing(library: &Library, slug: &str) -> io::Error {
@@ -206,9 +244,9 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.to_owned())
 }
 
-/// Replaces the last line that assigns `var`, or adds one.
+/// Replaces the last line that assigns `var`, or adds one. `value` is in bash's spelling.
 fn assign(config: &str, var: &str, value: &str) -> String {
-    let line = format!("{var}={}", quote(value));
+    let line = format!("{var}={value}");
     let mut lines: Vec<&str> = config.lines().collect();
     match lines.iter().rposition(|l| l.trim_start().strip_prefix(var).is_some_and(|rest| rest.starts_with('='))) {
         Some(i) => lines[i] = &line,
@@ -218,7 +256,7 @@ fn assign(config: &str, var: &str, value: &str) -> String {
 }
 
 /// `value` in double quotes, as wingame writes its configs.
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     let mut quoted = String::from('"');
     for c in value.chars() {
         if matches!(c, '"' | '\\' | '$' | '`') {
@@ -232,12 +270,13 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{Dirs, Settings};
 
     const CONFIG: &str = "# mine\nNAME=\"Moss.v1.2\"\nEXE=\"/g/Moss.exe\"\nARGS=(-a \"b c\")\nCATEGORIES=(\"Puzzle\")\n# export X=1\n";
 
     struct Setup {
         dir: tempfile::TempDir,
-        curator: Curator,
+        launcher: Launcher,
     }
 
     impl Setup {
@@ -246,34 +285,31 @@ mod tests {
             let paths = Paths { configs: dir.path().join("config"), cache: dir.path().join("cache") };
             fs::create_dir_all(&paths.configs).unwrap();
             fs::write(paths.configs.join("moss.conf"), config).unwrap();
-            let curator = Curator { paths, data: dir.path().join("data"), wingame: "true".into() };
-            Setup { dir, curator }
+            let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().into() };
+            let settings = Settings::default();
+            let launcher = Launcher { dirs, settings, protons: dir.path().into(), online: false };
+            Setup { dir, launcher }
         }
 
         fn config(&self) -> String {
-            fs::read_to_string(self.curator.paths.configs.join("moss.conf")).unwrap()
+            fs::read_to_string(self.launcher.dirs.paths.configs.join("moss.conf")).unwrap()
         }
 
         fn rename(&self, name: &str) -> io::Result<()> {
-            self.curator.apply("moss", &Change { name: Some(name.into()), ..Change::default() })
+            self.launcher.change("moss", &Change { name: Some(name.into()), ..Change::default() })
         }
 
         fn set_cover(&self, file: &Path, force: bool) -> io::Result<()> {
-            self.curator.apply("moss", &Change { cover: Some(file.to_owned()), force, ..Change::default() })
+            self.launcher.change("moss", &Change { cover: Some(file.to_owned()), force, ..Change::default() })
         }
 
         fn game(&self) -> Game {
-            library::load(&self.curator.paths).unwrap().get("moss").unwrap().clone()
+            library::load(&self.launcher.dirs.paths).unwrap().get("moss").unwrap().clone()
         }
 
-        /// A PNG header, which is all that's read of an image here.
         fn png(&self, width: u32, height: u32) -> PathBuf {
-            let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-            bytes.extend(width.to_be_bytes());
-            bytes.extend(height.to_be_bytes());
-            bytes.extend([8, 2, 0, 0, 0, 0, 0, 0, 0]);
             let file = self.dir.path().join(format!("{width}x{height}.png"));
-            fs::write(&file, bytes).unwrap();
+            image::RgbImage::new(width, height).save(&file).unwrap();
             file
         }
     }
@@ -288,7 +324,7 @@ mod tests {
             assert_eq!(s.game().name, name);
         }
         assert_eq!(s.game().args, ["-a", "b c"]);
-        let original = fs::read_to_string(s.curator.data.join("original-configs/moss.conf")).unwrap();
+        let original = fs::read_to_string(s.launcher.dirs.data.join("original-configs/moss.conf")).unwrap();
         assert_eq!(original, CONFIG, "the first version is kept");
     }
 
@@ -301,7 +337,7 @@ mod tests {
         }
         let s = Setup::new(CONFIG);
         assert!(s.rename(" ").is_err() && s.rename("a\tb").is_err());
-        let unknown = s.curator.apply("nope", &Change::default()).unwrap_err();
+        let unknown = s.launcher.change("nope", &Change::default()).unwrap_err();
         assert!(unknown.to_string().contains("nope"));
         assert_eq!(s.config(), CONFIG);
     }
@@ -320,7 +356,7 @@ mod tests {
         let good = s.png(600, 900);
         s.set_cover(&good, false).unwrap();
         fs::remove_file(good).unwrap();
-        let kept = s.curator.data.join("covers/moss.png");
+        let kept = s.launcher.dirs.data.join("covers/moss.png");
         assert_eq!(s.game().custom_cover, kept.to_str().unwrap());
         assert_eq!(s.config().lines().count(), CONFIG.lines().count() + 1);
         s.set_cover(&s.png(300, 450), true).unwrap();
@@ -330,7 +366,7 @@ mod tests {
     #[test]
     fn a_symlinked_config_stays_a_symlink() {
         let s = Setup::new(CONFIG);
-        let (link, real) = (s.curator.paths.configs.join("moss.conf"), s.dir.path().join("real.conf"));
+        let (link, real) = (s.launcher.dirs.paths.configs.join("moss.conf"), s.dir.path().join("real.conf"));
         fs::rename(&link, &real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         s.rename("Moss").unwrap();
@@ -338,10 +374,31 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_wingame_is_reported() {
-        let mut s = Setup::new(CONFIG);
-        s.curator.wingame = "false".into();
-        assert!(s.rename("Moss").unwrap_err().to_string().contains("wingame art moss"));
+    fn every_setting_can_change_and_only_those_asked_for_do() {
+        let s = Setup::new(CONFIG);
+        let exe = s.png(1, 1).to_str().unwrap().to_owned();
+        let change = Change {
+            exe: Some(exe.clone()),
+            appid: Some("42".into()),
+            categories: Some(vec!["Co-op \"2\"".into(), " ".into(), "general".into(), "RPG".into()]),
+            gpu: Some("amd".into()),
+            proton: Some("GE-Proton9-20".into()),
+            ..Change::default()
+        };
+        s.launcher.change("moss", &change).unwrap();
+        let game = s.game();
+        assert_eq!((game.exe, game.appid.as_str(), game.gpu.as_str()), (exe, "42", "amd"));
+        assert_eq!((game.categories, game.name.as_str()), (vec!["Co-op \"2\"".into(), "RPG".into()], "Moss.v1.2"));
+        assert!(s.config().starts_with("# mine\n") && s.config().contains("ARGS=(-a \"b c\")"));
+        s.launcher.change("moss", &Change { categories: Some(vec![]), ..Change::default() }).unwrap();
+        assert!(s.game().categories.is_empty());
+        for bad in [
+            Change { gpu: Some("intel".into()), ..Change::default() },
+            Change { appid: Some("x1".into()), ..Change::default() },
+            Change { exe: Some("/nonexistent.exe".into()), ..Change::default() },
+        ] {
+            assert!(s.launcher.change("moss", &bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
@@ -349,12 +406,12 @@ mod tests {
         let s = Setup::new(CONFIG);
         let problem = || CoverSource::of(&s.game()).problem();
         assert_eq!(CoverSource::of(&s.game()), CoverSource::Missing);
-        let art = s.curator.paths.cache.join("art/moss");
+        let art = s.launcher.dirs.paths.cache.join("art/moss");
         fs::create_dir_all(&art).unwrap();
         fs::write(art.join("cover.jpg"), "").unwrap();
         assert_eq!(CoverSource::of(&s.game()), CoverSource::Composed);
 
-        let config = s.curator.paths.configs.join("moss.conf");
+        let config = s.launcher.dirs.paths.configs.join("moss.conf");
         fs::write(&config, format!("{CONFIG}APPID=42\n")).unwrap();
         assert_eq!(CoverSource::of(&s.game()), CoverSource::Composed, "Steam had nothing for it");
         fs::write(art.join(".inputs"), "").unwrap();
@@ -364,7 +421,7 @@ mod tests {
 
         s.set_cover(&s.png(600, 900), false).unwrap();
         assert_eq!((CoverSource::of(&s.game()), problem()), (CoverSource::Custom(Some((600, 900))), None));
-        fs::remove_dir_all(s.curator.data.join("covers")).unwrap();
+        fs::remove_dir_all(s.launcher.dirs.data.join("covers")).unwrap();
         assert!(problem().unwrap().contains("missing"));
     }
 }

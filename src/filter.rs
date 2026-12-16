@@ -67,6 +67,12 @@ impl Filter {
     }
 }
 
+/// Whether two titles are the same but for case, punctuation and trademark signs.
+pub fn same_title(a: &str, b: &str) -> bool {
+    let plain = |t: &str| words(&t.replace(['™', '®', '©'], ""));
+    plain(a) == plain(b)
+}
+
 /// A search: every word must occur in the name, ignoring case, punctuation and word order.
 struct Query {
     words: Vec<String>,

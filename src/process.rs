@@ -282,6 +282,12 @@ pub fn owns_window(game: &Game, app_id: &str) -> bool {
     id == launch::window_id(game) || id == file_name(&game.exe)
 }
 
+/// The process of the game itself, the newest if there are several.
+pub fn main_pid(game: &Game, proc: &Path) -> Option<u32> {
+    let found = processes(std::slice::from_ref(game), proc);
+    found.into_iter().filter(|(.., stage)| *stage == Stage::Game).map(|(pid, ..)| pid).max()
+}
+
 /// The processes of a running game.
 pub fn pids(game: &Game, proc: &Path) -> Vec<u32> {
     let found = processes(std::slice::from_ref(game), proc);

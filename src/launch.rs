@@ -48,6 +48,8 @@ pub struct Launcher {
     pub settings: Settings,
     /// Where GE-Proton builds are installed.
     pub protons: PathBuf,
+    /// Whether to look for covers on Steam.
+    pub online: bool,
 }
 
 impl Launcher {
@@ -55,10 +57,10 @@ impl Launcher {
         let home = std::env::home_dir().unwrap_or_default();
         let dirs = Dirs::from_env();
         let protons = library::xdg("XDG_DATA_HOME", &home, ".local/share").join("Steam/compatibilitytools.d");
-        Launcher { settings: dirs.settings(), dirs, protons }
+        Launcher { settings: dirs.settings(), dirs, protons, online: true }
     }
 
-    fn game(&self, slug: &str) -> Result<Game, String> {
+    pub fn game(&self, slug: &str) -> Result<Game, String> {
         let library = library::load(&self.dirs.paths).map_err(|e| e.to_string())?;
         if let Some(broken) = library.broken.iter().find(|b| b.slug == slug) {
             return Err(format!("{slug}.conf can't be read: {}", broken.error));
@@ -72,7 +74,11 @@ impl Launcher {
 
     /// The environment to run a game, or tools in its prefix, in: what its config exports, then ours.
     fn environment(&self, game: &Game) -> Result<Environment, String> {
-        let mut env = config_environment(&self.dirs.paths.configs.join(format!("{}.conf", game.slug)))?;
+        let config = self.dirs.paths.configs.join(format!("{}.conf", game.slug));
+        self.add_ours(config_environment(&config)?, game)
+    }
+
+    fn add_ours(&self, mut env: Environment, game: &Game) -> Result<Environment, String> {
         let mut set = |name: &str, value: OsString| env.insert(name.into(), value);
         match game.gpu.as_str() {
             "nvidia" => {
@@ -116,6 +122,14 @@ impl Launcher {
         let mut names: Vec<String> = names.filter(|n| n.starts_with("GE-Proton")).collect();
         names.sort_by_key(|n| version(n));
         names
+    }
+
+    /// Runs a program in the prefix of `game`, which may not be registered yet.
+    pub(crate) fn run_for(&self, game: &Game, program: &[String]) -> Result<i32, String> {
+        let env = config_environment(Path::new("/dev/null")).and_then(|base| self.add_ours(base, game))?;
+        fs::create_dir_all(self.prefix(&game.slug)).map_err(|e| e.to_string())?;
+        let status = Command::new("umu-run").args(program).env_clear().envs(env).status();
+        status.map(exit_code).map_err(|e| format!("umu-run: {e}"))
     }
 
     /// Runs a Windows program in a game's prefix and waits for it.
@@ -324,7 +338,7 @@ mod tests {
             fs::create_dir_all(at("protons/GE-Proton9-20/files/bin")).unwrap();
             fs::create_dir_all(at("protons/GE-Proton11-7")).unwrap();
             let settings = Settings { prefixes: at("prefixes"), ..Settings::default() };
-            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons") };
+            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons"), online: false };
             Setup { dir, launcher }
         }
 

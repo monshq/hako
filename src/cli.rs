@@ -4,12 +4,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::curate::{self, Change, Curator, MIN_COVER_WIDTH};
+use crate::add::{Added, New};
+use crate::curate::{self, Change, MIN_COVER_WIDTH};
 use crate::filter::Category;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library, Paths};
 use crate::playtime::{self, Records};
-use crate::settings::Dirs;
+use crate::proton;
+use crate::settings::{Dirs, GameFolder};
 
 const HELP: &str = "\
 gameui                        open the library
@@ -22,12 +24,20 @@ gameui edit <slug>            open the game's config in $EDITOR
 gameui cfg <slug>             winecfg in the game's prefix
 gameui tricks <slug> <verb>...        winetricks in the game's prefix
 gameui exec <slug> <exe> [args...]    run another .exe in the game's prefix
+gameui ce <slug>              open Cheat Engine, attached to the game
+gameui add <folder> [--exe <path>] [--name <title>] [--category <name>]   register a game
+gameui scan [<folder>]        register every new game in a folder (or in those from the settings)
+gameui install <setup.exe> <parent folder> [<title>]    run a GOG installer, then register the game
+gameui cover <slug>...        make covers again (--missing: for every game without one)
+gameui proton                 install the newest GE-Proton, if there's a newer one
 gameui import-lutris          take over the playtime Lutris has counted (again and again if you like)
 
 gameui llm [games]            print instructions and game data for an LLM to fix titles and covers
 gameui games [games]          print only the game data, as JSON
-gameui set <slug> [--name <title>] [--cover <image>] [--force]
-                              change a game's title or cover (--force: even a small or wide image)
+gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
+                  [--appid <id>] [--gpu nvidia|amd] [--proton <build>] [--force]
+                              change a game's settings (--category General: none;
+                              --force: take even a small or wide cover)
 
 [games] is which games to include: slugs, --category <name>, or --all.
 Without it, only those without a category (“General”).
@@ -55,6 +65,13 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
             launcher().run_in_prefix(slug, &program)
         }
         ("exec", [slug, program @ ..]) if !program.is_empty() => launcher().run_in_prefix(slug, program),
+        ("ce", [slug]) => done(launcher().cheat_engine(slug)),
+        ("add", rest) => done(add(rest)),
+        ("scan", folders) => done(scan(folders)),
+        ("install", [setup, parent]) => done(install(setup, parent, None)),
+        ("install", [setup, parent, name]) => done(install(setup, parent, Some(name))),
+        ("cover", slugs) if !slugs.is_empty() => done(cover(slugs)),
+        ("proton", []) => done(proton()),
         ("import-lutris", []) => done(import_lutris()),
         ("llm", rest) => done(selected(rest).and_then(|games| print(&instructions(&games)))),
         ("games", rest) => done(selected(rest).and_then(|games| print(&json(&games)))),
@@ -101,6 +118,83 @@ fn open(slug: &str) -> Result<i32, String> {
     let game = library.get(slug).ok_or_else(|| format!("no game has the slug “{slug}”"))?;
     let folder = Path::new(&game.exe).parent().unwrap_or(Path::new("/"));
     Command::new("xdg-open").arg(folder).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("xdg-open: {e}"))
+}
+
+fn add(args: &[String]) -> Result<(), String> {
+    let mut new = New::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--exe" => new.exe = Some(value()?.into()),
+            "--name" => new.name = Some(value()?),
+            "--category" => new.category = Some(value()?),
+            flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n\n{HELP}")),
+            dir => new.dir = dir.into(),
+        }
+    }
+    if new.dir.as_os_str().is_empty() {
+        return Err("which folder?".into());
+    }
+    let launcher = Launcher::from_env();
+    match launcher.add(&new, &load()?.games)? {
+        Added::Known(slug) => print(&format!("{slug}: already registered\n")),
+        Added::New(slug) => registered(&launcher, &slug),
+    }
+}
+
+fn registered(launcher: &Launcher, slug: &str) -> Result<(), String> {
+    let game = launcher.game(slug)?;
+    let cover = launcher.make_cover(&game)?;
+    print(&format!("{slug}: {} (cover: {})\n", game.exe, cover.label()))
+}
+
+fn scan(folders: &[String]) -> Result<(), String> {
+    let launcher = Launcher::from_env();
+    let given = folders.iter().map(|f| GameFolder { path: f.into(), category: None });
+    let folders = if folders.is_empty() { launcher.settings.game_folders.clone() } else { given.collect() };
+    if folders.is_empty() {
+        return Err("which folder? There are none in the settings.".into());
+    }
+    for folder in folders {
+        let (added, problems) = launcher.scan(&folder)?;
+        added.iter().try_for_each(|slug| registered(&launcher, slug))?;
+        problems.iter().for_each(|p| eprintln!("gameui: {p}"));
+        print(&format!("{}: {} new\n", folder.path.display(), added.len()))?;
+    }
+    Ok(())
+}
+
+fn install(setup: &str, parent: &str, name: Option<&String>) -> Result<(), String> {
+    let launcher = Launcher::from_env();
+    let slug = launcher.install(Path::new(setup), Path::new(parent), name.map(String::as_str))?;
+    registered(&launcher, &slug)
+}
+
+fn cover(slugs: &[String]) -> Result<(), String> {
+    let launcher = Launcher::from_env();
+    let library = load()?;
+    let wanted: Vec<&Game> = if slugs == ["--missing"] {
+        library.games.iter().filter(|g| g.cover.is_none()).collect()
+    } else {
+        let find = |s: &String| library.get(s).ok_or_else(|| format!("no game has the slug “{s}”"));
+        slugs.iter().map(find).collect::<Result<_, _>>()?
+    };
+    wanted.into_iter().try_for_each(|game| {
+        let source = launcher.make_cover(game)?;
+        print(&format!("{}: {}\n", game.slug, source.label()))
+    })
+}
+
+fn proton() -> Result<(), String> {
+    let launcher = Launcher::from_env();
+    let latest = proton::latest()?;
+    if !launcher.wants(&latest) {
+        return print(&format!("{} is the newest, and installed\n", latest.name));
+    }
+    print(&format!("Installing {}…\n", latest.name))?;
+    launcher.install_proton(&latest)?;
+    print("Done\n")
 }
 
 fn import_lutris() -> Result<(), String> {
@@ -184,7 +278,7 @@ fn shell_quote(word: &str) -> String {
 
 fn set(args: &[String]) -> Result<(), String> {
     let (slug, change) = parse_set(args)?;
-    Curator::from_env().apply(&slug, &change).map_err(|e| e.to_string())?;
+    Launcher::from_env().change(&slug, &change).map_err(|e| e.to_string())?;
     print(&format!("{slug}: done\n"))
 }
 
@@ -196,6 +290,11 @@ fn parse_set(args: &[String]) -> Result<(String, Change), String> {
         match arg.as_str() {
             "--name" => change.name = Some(value()?),
             "--cover" => change.cover = Some(PathBuf::from(value()?)),
+            "--category" => change.categories.get_or_insert_default().push(value()?),
+            "--exe" => change.exe = Some(value()?),
+            "--appid" => change.appid = Some(value()?),
+            "--gpu" => change.gpu = Some(value()?),
+            "--proton" => change.proton = Some(value()?),
             "--force" => change.force = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n\n{HELP}")),
             _ if slug.is_some() => return Err(format!("what is “{arg}”? Quote titles with spaces.")),
@@ -203,8 +302,8 @@ fn parse_set(args: &[String]) -> Result<(String, Change), String> {
         }
     }
     let slug = slug.ok_or_else(|| format!("which game?\n\n{HELP}"))?;
-    if change.name.is_none() && change.cover.is_none() {
-        return Err("nothing to change: give --name, --cover, or both".into());
+    if change == (Change { force: change.force, ..Change::default() }) {
+        return Err(format!("nothing to change\n\n{HELP}"));
     }
     Ok((slug, change))
 }

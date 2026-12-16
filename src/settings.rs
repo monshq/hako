@@ -28,7 +28,15 @@ pub struct Settings {
     /// Where each game's Wine prefix goes.
     pub prefixes: PathBuf,
     /// Folders whose subfolders are games, for finding new ones.
-    pub game_folders: Vec<PathBuf>,
+    pub game_folders: Vec<GameFolder>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameFolder {
+    pub path: PathBuf,
+    /// What games found there are filed under.
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 impl Default for Settings {
