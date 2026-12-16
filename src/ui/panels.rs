@@ -9,21 +9,25 @@ use rune_kit::{
 
 use super::State;
 use super::view::COVER_RATIO;
-use crate::add::Added;
+use super::backend::Place;
+use crate::add::Proposal;
 use crate::cards;
 use crate::curate::Change;
 use crate::desktop;
+use crate::filter::Category;
 use crate::folders;
-use crate::launch::{Launcher, is_native, window_id};
+use crate::launch::{is_native, window_id};
 use crate::library::Game;
 use crate::playtime::{self, Records};
-use crate::settings::GameFolder;
-use crate::uninstall::{Choice, Place, Plan};
+use crate::settings::{Agent, GameFolder, Llm};
+use crate::uninstall::{self, Choice, Plan};
 
 pub(super) enum Panel {
     Settings(Desk),
     Game(Box<GamePage>),
     Uninstall(Uninstall),
+    Adding(Adding),
+    Review(Review),
 }
 
 /// What the settings need to know about the desktop, asked once when they open.
@@ -32,6 +36,31 @@ pub(super) struct Desk {
     /// Its name, if it's one that can move windows for us.
     name: Option<&'static str>,
     workspaces: Vec<String>,
+    /// The category of each folder in the settings, and the LLM's model, while they're edited.
+    categories: Vec<TextEdit>,
+    model: TextEdit,
+}
+
+/// A folder someone picked, before anything is done with it.
+pub(super) struct Adding {
+    path: PathBuf,
+    /// It's full of games, rather than being one.
+    many: bool,
+    category: TextEdit,
+    ask: bool,
+}
+
+/// New games, to look over before they're added.
+pub(super) struct Review {
+    games: Vec<Row>,
+    trouble: Option<String>,
+}
+
+struct Row {
+    game: Proposal,
+    take: bool,
+    name: TextEdit,
+    category: TextEdit,
 }
 
 pub(super) struct GamePage {
@@ -62,16 +91,34 @@ impl Uninstall {
     }
 }
 
+#[cfg(test)]
+impl Review {
+    pub(super) fn summary(&self) -> Vec<(&str, &str, bool)> {
+        self.games.iter().map(|r| (r.name.text.as_str(), r.category.text.as_str(), r.take)).collect()
+    }
+}
+
+#[cfg(test)]
+impl State {
+    pub(super) fn set_new_category(&mut self, category: &str) {
+        self.adding().category = TextEdit::new(category);
+    }
+}
+
 const NEWEST: &str = "Newest installed";
 
 impl State {
     pub(super) fn open_settings(&mut self) {
         let desktop = if self.frozen { None } else { desktop::current() };
-        let desk = match desktop {
-            Some(d) => Desk { name: Some(d.name()), workspaces: d.workspaces().unwrap_or_default() },
-            None if self.frozen => Desk { name: Some("niri"), workspaces: ["main", "web", "game"].map(String::from).into() },
-            None => Desk::default(),
+        let (name, workspaces) = match desktop {
+            Some(d) => (Some(d.name()), d.workspaces().unwrap_or_default()),
+            None if self.frozen => (Some("niri"), ["main", "web", "game"].map(String::from).into()),
+            None => (None, Vec::new()),
         };
+        let category = |f: &GameFolder| TextEdit::new(f.category.as_deref().unwrap_or_default());
+        let categories = self.settings.game_folders.iter().map(category).collect();
+        let model = TextEdit::new(self.settings.llm.as_ref().map_or("", |llm| &llm.model));
+        let desk = Desk { name, workspaces, categories, model };
         self.panel = Some(Panel::Settings(desk));
     }
 
@@ -165,27 +212,195 @@ impl State {
     }
 }
 
-/// Asks for a game's folder and registers it.
-pub(super) fn add_folder(_: &mut State, tx: &mut Tx) {
-    let options = FileDialogOptions { title: "The game's folder".into(), ..FileDialogOptions::new() };
-    tx.open_folder(options, |s: &mut State, answer, _| {
-        let Some(dir) = chosen(s, answer) else { return };
-        s.job("Adding the game", move |launcher| {
-            let known = crate::library::load(&launcher.dirs.paths).map(|l| l.games).unwrap_or_default();
-            let (mut added, mut here) = (Vec::new(), Vec::new());
-            for game in launcher.add_all(&dir, None, &known)? {
-                match game {
-                    Added::Known(slug) => here.push(launcher.game(&slug)?.name),
-                    Added::New(slug) => {
-                        let game = launcher.game(&slug)?;
-                        launcher.make_cover(&game)?;
-                        added.push(game.name);
-                    }
+/// Asks for a game's folder, or for one full of games.
+fn pick_folder(many: bool, tx: &mut Tx) {
+    let title = if many { "A folder full of games" } else { "The game's folder" };
+    let options = FileDialogOptions { title: title.into(), ..FileDialogOptions::new() };
+    tx.open_folder(options, move |s: &mut State, answer, _| {
+        if let Some(path) = chosen(s, answer) {
+            s.ask_about(path, many);
+        }
+    });
+}
+
+pub(super) fn add_game(_: &mut State, tx: &mut Tx) {
+    pick_folder(false, tx);
+}
+
+const LOOKING: &str = "Looking for new games";
+
+impl State {
+    /// The open settings, for their own controls.
+    fn desk(&mut self) -> &mut Desk {
+        match &mut self.panel {
+            Some(Panel::Settings(desk)) => desk,
+            _ => unreachable!("a control of the settings without the settings"),
+        }
+    }
+
+    fn adding(&mut self) -> &mut Adding {
+        match &mut self.panel {
+            Some(Panel::Adding(adding)) => adding,
+            _ => unreachable!("a control of the panel for adding without the panel"),
+        }
+    }
+
+    fn row(&mut self, i: usize) -> &mut Row {
+        match &mut self.panel {
+            Some(Panel::Review(review)) => &mut review.games[i],
+            _ => unreachable!("a control of the review without the review"),
+        }
+    }
+
+    fn look(&mut self, places: Vec<Place>, ask: bool) {
+        self.dismiss(LOOKING);
+        if let Some(backend) = &self.backend && self.jobs.insert(LOOKING.to_owned()) {
+            backend.find(places, ask);
+        }
+    }
+
+    /// Asks what to do with a folder someone picked.
+    pub(super) fn ask_about(&mut self, path: PathBuf, many: bool) {
+        let ask = self.settings.llm.is_some();
+        self.panel = Some(Panel::Adding(Adding { path, many, category: TextEdit::new(""), ask }));
+    }
+
+    fn look_everywhere(&mut self) {
+        let places = self.settings.game_folders.iter().cloned().map(Place::Games).collect();
+        self.look(places, true);
+    }
+
+    pub(super) fn look_in_added(&mut self) {
+        let Some(Panel::Adding(Adding { path, many, category, ask })) = self.panel.take() else { return };
+        let category = category.text.trim().to_owned();
+        if !many {
+            return self.look(vec![Place::Game(path, category)], ask);
+        }
+        let folder = GameFolder { path, category: Some(category).filter(|c| !c.is_empty()) };
+        self.change_settings(|s| {
+            s.game_folders.retain(|f| f.path != folder.path);
+            s.game_folders.push(folder.clone());
+        });
+        self.look(vec![Place::Games(folder)], ask);
+    }
+
+    /// What the search for new games brought.
+    pub(super) fn found(&mut self, games: Vec<Proposal>, without: &[String], trouble: Option<String>) {
+        self.jobs.remove(LOOKING);
+        if games.is_empty() {
+            return match without {
+                [] => self.tell(LOOKING, "No new games".into()),
+                [one] => self.tell(LOOKING, format!("No new games: {one}")),
+                several => self.tell(LOOKING, format!("No new games. {} folders have none in them", several.len())),
+            };
+        }
+        let row = |game: Proposal| Row {
+            take: game.doubt.is_empty(),
+            name: TextEdit::new(game.name.as_str()),
+            category: TextEdit::new(game.category.as_str()),
+            game,
+        };
+        self.found = Some(Review { games: games.into_iter().map(row).collect(), trouble });
+    }
+
+    /// Shows new games once nothing else is open. Returns whether it did.
+    pub(super) fn offer_found(&mut self) -> bool {
+        if self.panel.is_some() || self.log.is_some() || self.menu.is_some() {
+            return false;
+        }
+        self.panel = self.found.take().map(Panel::Review);
+        self.panel.is_some()
+    }
+
+    fn add_reviewed(&mut self) {
+        let Some(Panel::Review(review)) = self.panel.take() else { return };
+        let chosen = review.games.into_iter().filter(|r| r.take).map(|r| {
+            let (name, category) = (r.name.text.trim().to_owned(), r.category.text.trim().to_owned());
+            Proposal { name: if name.is_empty() { r.game.name } else { name }, category, ..r.game }
+        });
+        let games: Vec<Proposal> = chosen.collect();
+        self.job("Adding games", move |launcher| {
+            let (mut added, mut problems) = (Vec::new(), Vec::new());
+            for game in &games {
+                match launcher.take_in(game) {
+                    Ok(Some(_)) => added.push(game.name.as_str()),
+                    Ok(None) => {}
+                    Err(e) => problems.push(format!("{}: {e}", game.name)),
                 }
             }
-            Ok(if added.is_empty() { format!("It's here already, as {}", here.join(", ")) } else { format!("Added {}", added.join(", ")) })
+            let news = match added[..] {
+                [] => "No games added".to_owned(),
+                [one] => format!("Added {one}"),
+                _ => format!("Added {} games", added.len()),
+            };
+            if problems.is_empty() { Ok(news) } else { Err(format!("{news}. {}", problems.join("\n"))) }
         });
+    }
+}
+
+fn adding(s: &State, adding: &Adding, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
+    let category = TextInput::new(&adding.category).label("Category").placeholder("General").width(None);
+    let category = category.on_edit(|s: &mut State| &mut s.adding().category).build(k);
+    let known = s.categories.iter().filter_map(|c| if let Category::Named(name) = c { Some(name.clone()) } else { None });
+    let mut names = row().w_full().flex_wrap().gap(8.0);
+    for name in known {
+        let label = name.clone();
+        let pick = move |s: &mut State| s.adding().category = TextEdit::new(name.as_str());
+        names = names.child(Button::new(&label).variant(ButtonVariant::Neutral).on_press(pick).build(k).key(format!("category-{label}")));
+    }
+    let what = if adding.many {
+        "Every folder in it is taken for a game, or for a series if it has several. It's kept in the settings, so new games in it can be found later."
+    } else {
+        "If it has several games in folders of their own, each is added."
+    };
+    let mut body = col().w_full().gap(16.0);
+    body = body.child(text(adding.path.display().to_string()).w_full().wrap().font(k.ty.ui).color(k.c.text_base));
+    body = body.child(note(k, what)).child(Field::new().label("Category").suffix("For the games found there").control(category).build(k)).child(names);
+    body = body.child(match &s.settings.llm {
+        Some(llm) => Switch::new(adding.ask)
+            .label(format!("Have {} check titles and find covers and save folders", llm.label()))
+            .on_toggle(|s: &mut State| s.adding().ask ^= true)
+            .build(k),
+        None => note(k, "Titles are guessed from folder names. An LLM can do better, and find save folders: choose one in the settings."),
     });
+    body = body.child(note(k, "Nothing is added before you've seen the list."));
+    let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.panel = None);
+    let look = Button::new("Look for games").variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.look_in_added());
+    let footer = row().w_full().gap(8.0).justify_end().child(cancel.build(k)).child(look.build(k));
+    let title = if adding.many { "Add a folder full of games" } else { "Add a game" };
+    dialog("adding-panel", title, size, (620.0, 480.0), body).footer(footer).build(k, layer);
+}
+
+fn review(review: &Review, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
+    let mut body = col().w_full().gap(18.0);
+    if let Some(trouble) = &review.trouble {
+        let words = format!("{trouble}. Some of these are only guesses from folder names.");
+        body = body.child(Callout::warning().title("The LLM couldn't check them all").description(words).build(k));
+    }
+    for (i, r) in review.games.iter().enumerate() {
+        let take = Checkbox::new(r.take).label(format!("Add {}", r.game.name)).hide_label().on_toggle(move |s: &mut State| s.row(i).take ^= true);
+        let name = TextInput::new(&r.name).label("Title").width(None).on_edit(move |s: &mut State| &mut s.row(i).name).build(k);
+        let category = TextInput::new(&r.category).label("Category").placeholder("General").width(None);
+        let category = category.on_edit(move |s: &mut State| &mut s.row(i).category).build(k);
+        let inputs = row().w_full().gap(8.0).child(el().grow(1.0).min_w(0.0).child(name)).child(el().w(170.0).child(category));
+        let saves = if r.game.saves.is_empty() { "unknown" } else { &r.game.saves };
+        let fact = |words: String| text(words).w_full().truncate_middle().font(k.ty.small).color(k.c.text_faint);
+        let mut facts = col().grow(1.0).min_w(0.0).gap(4.0).child(inputs).child(fact(format!("Starts {}", r.game.exe.display()))).child(fact(format!("Saves: {saves}")));
+        if !r.game.doubt.is_empty() {
+            facts = facts.child(text(format!("Left out: {}", r.game.doubt)).w_full().wrap().font(k.ty.small).color(k.c.text_muted));
+        }
+        body = body.child(row().key(format!("new-{i}")).w_full().gap(12.0).items_start().child(el().pt(8.0).child(take.build(k))).child(facts));
+    }
+    let label = match review.games.iter().filter(|r| r.take).count() {
+        1 => "Add 1 game".to_owned(),
+        n => format!("Add {n} games"),
+    };
+    let none = review.games.iter().all(|r| !r.take);
+    let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.panel = None);
+    let add = Button::new(label).variant(ButtonVariant::Contrast).disabled(none).on_press(|s: &mut State| s.add_reviewed());
+    let footer = row().w_full().gap(8.0).justify_end().child(cancel.build(k)).child(add.build(k));
+    // Finding them can have taken minutes, so a stray click doesn't throw them away.
+    dialog("review-panel", "New games", size, (780.0, 680.0), body).click_outside(false).footer(footer).build(k, layer);
 }
 
 /// The path from a file dialog. Cancelling it gives none, and neither does a desktop without one,
@@ -200,28 +415,6 @@ fn chosen(s: &mut State, answer: rune::FileDialogResult) -> Option<PathBuf> {
     }
 }
 
-fn scan(launcher: &Launcher) -> Result<String, String> {
-    let (mut added, mut problems) = (0, Vec::new());
-    for folder in &launcher.settings.game_folders {
-        match launcher.scan(folder) {
-            Ok((slugs, skipped)) => {
-                added += slugs.len();
-                problems.extend(skipped);
-                for slug in slugs {
-                    launcher.make_cover(&launcher.game(&slug)?)?;
-                }
-            }
-            Err(e) => problems.push(e),
-        }
-    }
-    let news = match added {
-        0 => "No new games".to_owned(),
-        1 => "Added 1 game".to_owned(),
-        n => format!("Added {n} games"),
-    };
-    if problems.is_empty() { Ok(news) } else { Err(format!("{news}. {}", problems.join("\n"))) }
-}
-
 pub(super) fn build(s: &State, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
     match &s.panel {
         None => {}
@@ -231,6 +424,8 @@ pub(super) fn build(s: &State, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
                 game_page(s, page, game, size, k, layer);
             }
         }
+        Some(Panel::Adding(a)) => adding(s, a, size, k, layer),
+        Some(Panel::Review(r)) => review(r, size, k, layer),
         Some(Panel::Uninstall(u)) => {
             if let Some(game) = s.library.get(&u.slug) {
                 uninstall(u, game, size, k, layer);
@@ -259,7 +454,7 @@ fn note(k: &Kit, words: &str) -> El {
 }
 
 fn settings(s: &State, desk: &Desk, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
-    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, k)).child(proton_section(s, k));
+    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, desk, k)).child(llm_section(s, desk, k)).child(proton_section(s, k));
     let close = Button::new("Close").variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.panel = None).build(k);
     dialog("settings-panel", "Settings", size, (640.0, 760.0), body)
         .footer(row().w_full().justify_end().child(close))
@@ -321,34 +516,36 @@ fn workspaces(s: &State, desk: &Desk, k: &Kit) -> El {
     )
 }
 
-fn library_section(s: &State, k: &Kit) -> El {
-    let mut section = section(k, "Games").child(note(k, "Each folder inside these counts as a game, or as a series if it has several games in folders of their own."));
+fn library_section(s: &State, desk: &Desk, k: &Kit) -> El {
+    let mut section = section(k, "Games").child(note(k, "Each folder inside these counts as a game, or as a series if it has several games in folders of their own. New ones get the category beside it."));
     for (i, folder) in s.settings.game_folders.iter().enumerate() {
         let path = folder.path.display().to_string();
-        let shown = folder.category.as_ref().map_or(path.clone(), |c| format!("{path}  ({c})"));
         let remove = Button::new("Remove")
             .variant(ButtonVariant::Ghost)
-            .on_press(move |s: &mut State| s.change_settings(|s| drop(s.game_folders.remove(i))))
+            .on_press(move |s: &mut State| {
+                s.desk().categories.remove(i);
+                s.change_settings(|s| drop(s.game_folders.remove(i)));
+            })
             .build(k);
-        let name = text(shown).grow(1.0).truncate_middle().font(k.ty.ui).color(k.c.text_base);
-        section = section.child(row().key(format!("folder-{path}")).w_full().gap(12.0).center_y().child(name).child(remove));
-    }
-    let add = |_: &mut State, tx: &mut Tx| {
-        let options = FileDialogOptions { title: "A folder full of games".into(), ..FileDialogOptions::new() };
-        tx.open_folder(options, |s: &mut State, answer, _| {
-            if let Some(path) = chosen(s, answer) {
-                s.change_settings(|s| {
-                    if !s.game_folders.iter().any(|f| f.path == path) {
-                        s.game_folders.push(GameFolder { path, category: None });
-                    }
+        let name = text(&path).grow(1.0).min_w(0.0).truncate_middle().font(k.ty.ui).color(k.c.text_base);
+        let mut line = row().key(format!("folder-{path}")).w_full().gap(12.0).center_y().child(name);
+        if let Some(edit) = desk.categories.get(i) {
+            let category = TextInput::new(edit)
+                .label(format!("Category for new games in {path}"))
+                .placeholder("General")
+                .width(None)
+                .on_edit(move |s: &mut State| &mut s.desk().categories[i])
+                .on_change(move |s: &mut State, _: &mut Tx| {
+                    let category = Some(s.desk().categories[i].text.trim().to_owned()).filter(|c| !c.is_empty());
+                    s.change_settings(|s| s.game_folders[i].category = category);
                 });
-            }
-        });
-    };
-    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(Button::new("Add folder…").on_press(add).build(k));
+            line = line.child(el().w(150.0).child(category.build(k)));
+        }
+        section = section.child(line.child(remove));
+    }
+    let mut buttons = row().w_full().flex_wrap().gap(8.0).child(Button::new("Add folder…").on_press(|_: &mut State, tx: &mut Tx| pick_folder(true, tx)).build(k));
     if !s.settings.game_folders.is_empty() {
-        let look = |s: &mut State| s.job("Looking for new games", scan);
-        buttons = buttons.child(Button::new("Look for new games").on_press(look).build(k));
+        buttons = buttons.child(Button::new("Look for new games").on_press(|s: &mut State| s.look_everywhere()).build(k));
     }
     let import = |s: &mut State| {
         let games = s.library.games.clone();
@@ -360,6 +557,36 @@ fn library_section(s: &State, k: &Kit) -> El {
         });
     };
     section.child(buttons.child(Button::new("Import playtime from Lutris").on_press(import).build(k)))
+}
+
+fn llm_section(s: &State, desk: &Desk, k: &Kit) -> El {
+    let choices = [None, Some(Agent::Claude), Some(Agent::Opencode)];
+    let current = s.settings.llm.as_ref().map(|llm| llm.program);
+    let labels = choices.map(|agent| agent.map_or("None", Agent::label));
+    let pick = move |s: &mut State, i: usize, _: &mut Tx| {
+        // Each spells its models its own way.
+        s.desk().model = TextEdit::new("");
+        s.change_settings(|s| s.llm = choices[i].map(|program| Llm { program, model: String::new() }));
+    };
+    let control = SegmentedControl::new(&labels, choices.iter().position(|c| *c == current)).key("llm").label("LLM").fit().on_pick(pick);
+    let words = "Checks new games before they're added: their titles, what starts them, covers, and where their saves are. \
+                 It can only read in the folders searched, and search the web. What it reads goes to whoever runs the model.";
+    let section = section(k, "LLM for new games").child(note(k, words)).child(row().child(control.build(k)));
+    let example = match current {
+        None => return section,
+        Some(Agent::Claude) => "As “claude --model” takes it",
+        Some(Agent::Opencode) => "As provider/model; “opencode models” lists them, also local ones",
+    };
+    let model = TextInput::new(&desk.model)
+        .label("Model")
+        .placeholder("Its default")
+        .width(None)
+        .on_edit(|s: &mut State| &mut s.desk().model)
+        .on_change(|s: &mut State, _: &mut Tx| {
+            let model = s.desk().model.text.trim().to_owned();
+            s.change_settings(|s| s.llm = s.llm.take().map(|llm| Llm { model, ..llm }));
+        });
+    section.child(Field::new().label("Model").suffix(example).control(model.build(k)).build(k))
 }
 
 fn proton_section(s: &State, k: &Kit) -> El {
@@ -468,7 +695,7 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
 
 fn uninstall(u: &Uninstall, game: &Game, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
     let mut body = col().w_full().gap(16.0);
-    let place = |p: &Place| format!("{}  ({})", p.dir.display(), folders::readable(p.size));
+    let place = |p: &uninstall::Place| format!("{}  ({})", p.dir.display(), folders::readable(p.size));
     let path = |words: String| text(words).w_full().wrap().font(k.ty.ui).color(k.c.text_base);
     let button = |label: &str, permanently: bool| Button::new(label).on_press(move |s: &mut State| s.uninstall(permanently));
     let mut footer = row().w_full().gap(8.0).justify_end();

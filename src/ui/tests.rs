@@ -7,7 +7,7 @@ use rune::{Env, Mods, Runtime};
 
 use super::*;
 use crate::library::Paths;
-use crate::settings::Dirs;
+use crate::settings::{Dirs, GameFolder};
 
 /// What a window runs on: the made-up library, with a data folder of its own.
 fn parts() -> (Launcher, Runner, tempfile::TempDir) {
@@ -281,6 +281,37 @@ fn games_show_up_in_order_at_once() {
         }
     }
     assert_eq!(known, (true, true), "what they're sorted by comes before the games");
+}
+
+#[test]
+fn a_new_folder_takes_a_category_and_shows_its_games_before_adding_any() {
+    let mut w = Window::open();
+    let games = w._dir.path().join("games");
+    std::fs::create_dir_all(games.join("Brand New v1")).unwrap();
+    std::fs::write(games.join("Brand New v1/new.exe"), "").unwrap();
+    w.rt.update(|s, _| s.ask_about(games.clone(), true));
+    w.rt.frame(1.0 / 60.0);
+    let ask = |w: &mut Window, category: &str| {
+        w.rt.update(|s, _| {
+            s.set_new_category(category);
+            s.look_in_added();
+        });
+        w.rt.frame(1.0 / 60.0);
+        w.until(|s| s.jobs.is_empty() && (s.panel.is_some() || !s.notices.is_empty()));
+    };
+    ask(&mut w, " Puzzle ");
+    let s = &w.rt.state;
+    assert_eq!(s.settings.game_folders, [GameFolder { path: games.clone(), category: Some("Puzzle".into()) }]);
+    let Some(Panel::Review(review)) = &s.panel else { panic!("nothing to look over") };
+    assert_eq!(review.summary(), [("Brand New v1", "Puzzle", true)]);
+    assert_eq!(s.library.games.len(), 30, "nothing is added yet");
+    w.key(Key::Escape);
+    assert!(w.rt.state.panel.is_none());
+    std::fs::remove_dir_all(games.join("Brand New v1")).unwrap();
+    w.rt.update(|s, _| s.ask_about(games.clone(), true));
+    ask(&mut w, "");
+    assert_eq!(w.rt.state.notices[0].title, "No new games");
+    assert_eq!(w.rt.state.settings.game_folders, [GameFolder { path: games, category: None }], "once, as said last");
 }
 
 #[test]

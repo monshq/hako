@@ -2,7 +2,7 @@
 //! They report through a channel that the window drains in `poll`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 
 use rune::Waker;
 
+use crate::add::{Looked, Proposal};
 use crate::desktop;
 use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
-use crate::settings::{Settings, write_whole};
+use crate::settings::{GameFolder, Settings, write_whole};
 use crate::uninstall::Plan;
 
 /// How often to look for games started or closed outside this app.
@@ -37,6 +38,9 @@ pub enum Event {
     Sized(HashMap<String, u64>),
     /// What uninstalling a game can remove.
     Plan { slug: String, plan: Result<Plan, String> },
+    /// New games to look over before they're added, the folders without any, and what went wrong
+    /// with the LLM.
+    Found { games: Vec<Proposal>, without: Vec<String>, trouble: Option<String> },
     /// A background job ended, with what to tell about it.
     Done { job: String, result: Result<String, String> },
 }
@@ -54,6 +58,14 @@ pub struct Backend {
 struct Measured {
     games: Vec<(String, String)>,
     at: Instant,
+}
+
+/// Where to look for new games.
+pub enum Place {
+    /// A folder full of them.
+    Games(GameFolder),
+    /// The folder of one, or of a series, and the category for it.
+    Game(PathBuf, String),
 }
 
 enum Watch {
@@ -133,6 +145,37 @@ impl Backend {
         thread::spawn(move || {
             let result = work(&launcher);
             reports.send(Event::Done { job, result });
+        });
+    }
+
+    /// Looks for new games, in the folders given or in the one of a single game, and has the LLM check
+    /// them if `ask` is set.
+    pub fn find(&self, places: Vec<Place>, ask: bool) {
+        let (launcher, reports) = (self.launcher.clone(), self.reports.clone());
+        thread::spawn(move || {
+            let (mut games, mut without, mut trouble) = (Vec::new(), Vec::new(), None);
+            for place in places {
+                let (folder, found) = match place {
+                    Place::Games(folder) => (folder.path.clone(), launcher.scan(&folder)),
+                    Place::Game(dir, category) => {
+                        let known = library::load(&launcher.dirs.paths).map(|l| l.games).unwrap_or_default();
+                        let new = |g| if let Looked::New(game) = g { Some(game) } else { None };
+                        let found = launcher.look_at_all(&dir, &category, &known);
+                        (dir, found.map(|games| (games.into_iter().filter_map(new).collect(), Vec::new())))
+                    }
+                };
+                match found {
+                    Ok((mut found, none)) => {
+                        if ask && trouble.is_none() && !found.is_empty() {
+                            trouble = launcher.consult(&folder, &mut found).err();
+                        }
+                        games.extend(found);
+                        without.extend(none);
+                    }
+                    Err(e) => without.push(e),
+                }
+            }
+            reports.send(Event::Found { games, without, trouble });
         });
     }
 

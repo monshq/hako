@@ -30,6 +30,23 @@ pub struct Settings {
     pub prefixes: PathBuf,
     /// Folders whose subfolders are games, for finding new ones.
     pub game_folders: Vec<GameFolder>,
+    /// What checks new games before they're added. `None` adds them by what their folders tell.
+    pub llm: Option<Llm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Llm {
+    pub program: Agent,
+    /// As the program spells it; empty for its default.
+    #[serde(default)]
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Agent {
+    Claude,
+    Opencode,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +66,7 @@ impl Default for Settings {
             sort: Sort::Name,
             prefixes: home.join("Games/prefixes"),
             game_folders: Vec::new(),
+            llm: None,
         }
     }
 }

@@ -5,7 +5,8 @@ use super::{Load, Notice, State};
 use crate::filter::Category;
 use crate::library;
 use crate::playtime::Records;
-use crate::settings::Dirs;
+use crate::add::Proposal;
+use crate::settings::{Agent, Dirs, GameFolder, Llm};
 use crate::uninstall::{Place, Plan};
 
 type Scene = (&'static str, fn(&mut State));
@@ -47,6 +48,8 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("settings", |s| {
         load(s);
+        s.settings.llm = Some(Llm { program: Agent::Opencode, model: "local/example".into() });
+        s.settings.game_folders = vec![GameFolder { path: "/games".into(), category: Some("Puzzle".into()) }];
         s.open_settings();
     }),
     ("game", |s| {
@@ -66,6 +69,29 @@ pub(super) const SCENES: &[Scene] = &[
             prefix: Some(place("/prefixes/ashen-orchard", 310_000_000)),
         };
         s.planned(&slug, Ok(plan));
+    }),
+    ("review", |s| {
+        load(s);
+        let game = |name: &str, saves: &str, doubt: &str| Proposal {
+            exe: format!("/games/{name}/{name}.exe").into(),
+            name: name.into(),
+            category: "Puzzle".into(),
+            saves: saves.into(),
+            doubt: doubt.into(),
+            ..Proposal::default()
+        };
+        let games = vec![
+            game("Moss & Mortar: Season 1", r"%LOCALLOW%\Moss Works\Moss & Mortar", ""),
+            game("Moss & Mortar: Season 2", "", ""),
+            game("Level Editor", "", "a tool, not a game"),
+        ];
+        s.found(games, &[], Some("opencode isn't installed".into()));
+        s.offer_found();
+    }),
+    ("adding", |s| {
+        load(s);
+        s.settings.llm = Some(Llm { program: Agent::Opencode, model: "local/example".into() });
+        s.ask_about("/games".into(), true);
     }),
     ("menu", |s| {
         load(s);

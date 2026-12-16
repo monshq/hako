@@ -9,6 +9,7 @@ pub mod cards;
 pub mod cli;
 pub mod curate;
 pub mod desktop;
+pub mod discover;
 pub mod filter;
 pub mod folders;
 pub mod launch;

@@ -133,7 +133,7 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
         bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k).key("running-count"));
     }
     bar.child(
-        Button::new("Add game").variant(ButtonVariant::Ghost).on_press(panels::add_folder).build(k).key("add-game"),
+        Button::new("Add game").variant(ButtonVariant::Ghost).on_press(panels::add_game).build(k).key("add-game"),
     )
     .child(
         Button::new("Settings")

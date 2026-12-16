@@ -87,7 +87,9 @@ impl Launcher {
         if let Some(other) = other {
             return refuse(&format!("also has {} in it", other.name));
         }
-        if folders::is_collection(dir) {
+        // In a folder full of games it's known where each starts. Elsewhere this could be all downloads.
+        let listed = self.settings.game_folders.iter().any(|f| dir.starts_with(&f.path));
+        if !listed && folders::is_collection(dir) {
             return refuse("has other games in it");
         }
         Ok(())

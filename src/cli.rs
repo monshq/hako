@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::add::{Added, New};
+use crate::add::{Looked, New, Proposal};
 use crate::curate::{self, Change, MIN_COVER_WIDTH};
 use crate::filter::Category;
 use crate::folders;
@@ -28,7 +28,8 @@ gameui exec <slug> <exe> [args...]    run another .exe in the game's prefix
 gameui ce <slug>              open Cheat Engine, attached to the game
 gameui add <folder> [--exe <path>] [--name <title>] [--category <name>]   register the game in a folder,
                               or each one if there are several
-gameui scan [<folder>]        register every new game in a folder (or in those from the settings)
+gameui scan [--plain] [<folder>]      register every new game in a folder (or in those from the settings),
+                              checked by the LLM from the settings unless it's --plain
 gameui install <setup.exe> <parent folder> [<title>]    run a GOG installer, then register the game
 gameui cover <slug>...        make covers again (--missing: for every game without one)
 gameui proton                 install the newest GE-Proton, if there's a newer one
@@ -143,35 +144,51 @@ fn add(args: &[String]) -> Result<(), String> {
     }
     let launcher = Launcher::from_env();
     let known = load()?.games;
-    let added = if new.exe.is_none() && new.name.is_none() {
-        launcher.add_all(&new.dir, new.category.as_deref(), &known)?
+    let found = if new.exe.is_none() && new.name.is_none() {
+        launcher.look_at_all(&new.dir, new.category.as_deref().unwrap_or_default(), &known)?
     } else {
-        vec![launcher.add(&new, &known)?]
+        vec![launcher.look(&new, &known)?]
     };
-    added.into_iter().try_for_each(|game| match game {
-        Added::Known(slug) => print(&format!("{slug}: already registered\n")),
-        Added::New(slug) => registered(&launcher, &slug),
+    found.into_iter().try_for_each(|game| match game {
+        Looked::Known(slug) => print(&format!("{slug}: already registered\n")),
+        Looked::New(game) => take_in(&launcher, &game),
     })
 }
 
-fn registered(launcher: &Launcher, slug: &str) -> Result<(), String> {
-    let game = launcher.game(slug)?;
-    let cover = launcher.make_cover(&game)?;
+fn take_in(launcher: &Launcher, game: &Proposal) -> Result<(), String> {
+    let Some(slug) = launcher.take_in(game)? else { return Ok(()) };
+    let game = launcher.game(&slug)?;
+    let cover = curate::CoverSource::of(&game);
     print(&format!("{slug}: {} (cover: {})\n", game.exe, cover.label()))
 }
 
-fn scan(folders: &[String]) -> Result<(), String> {
+fn scan(args: &[String]) -> Result<(), String> {
     let launcher = Launcher::from_env();
-    let given = folders.iter().map(|f| GameFolder { path: f.into(), category: None });
-    let folders = if folders.is_empty() { launcher.settings.game_folders.clone() } else { given.collect() };
+    let (plain, given): (Vec<_>, Vec<_>) = args.iter().partition(|a| *a == "--plain");
+    let given = given.into_iter().map(|f| GameFolder { path: f.into(), category: None });
+    let mut folders: Vec<GameFolder> = given.collect();
+    if folders.is_empty() {
+        folders.clone_from(&launcher.settings.game_folders);
+    }
     if folders.is_empty() {
         return Err("which folder? There are none in the settings.".into());
     }
     for folder in folders {
-        let (added, problems) = launcher.scan(&folder)?;
-        added.iter().try_for_each(|slug| registered(&launcher, slug))?;
+        let (mut games, problems) = launcher.scan(&folder)?;
         problems.iter().for_each(|p| eprintln!("gameui: {p}"));
-        print(&format!("{}: {} new\n", folder.path.display(), added.len()))?;
+        if let Some(llm) = launcher.settings.llm.as_ref().filter(|_| plain.is_empty() && !games.is_empty()) {
+            eprintln!("Asking {} about {} new games…", llm.label(), games.len());
+            launcher.consult(&folder.path, &mut games).unwrap_or_else(|e| eprintln!("gameui: {e}"));
+        }
+        for game in &games {
+            if game.doubt.is_empty() {
+                take_in(&launcher, game)?;
+            } else {
+                print(&format!("left out {}: {}\n", game.dir.display(), game.doubt))?;
+            }
+        }
+        let new = games.iter().filter(|g| g.doubt.is_empty()).count();
+        print(&format!("{}: {new} new\n", folder.path.display()))?;
     }
     Ok(())
 }
@@ -179,7 +196,8 @@ fn scan(folders: &[String]) -> Result<(), String> {
 fn install(setup: &str, parent: &str, name: Option<&String>) -> Result<(), String> {
     let launcher = Launcher::from_env();
     let slug = launcher.install(Path::new(setup), Path::new(parent), name.map(String::as_str))?;
-    registered(&launcher, &slug)
+    let cover = launcher.make_cover(&launcher.game(&slug)?)?;
+    print(&format!("{slug}: installed (cover: {})\n", cover.label()))
 }
 
 fn cover(slugs: &[String]) -> Result<(), String> {

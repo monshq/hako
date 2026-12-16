@@ -23,7 +23,7 @@ use crate::playtime::Played;
 use crate::process::{Exit, Runner};
 use crate::settings::{Settings, Sort};
 use backend::{Backend, Event};
-use panels::Panel;
+use panels::{Panel, Review};
 
 /// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
 const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
@@ -63,6 +63,8 @@ pub struct State {
     /// When to look for new lines in an open log.
     log_due: f64,
     panel: Option<Panel>,
+    /// New games to look over, once no other dialog is in the way.
+    found: Option<Review>,
     settings: Settings,
     played: HashMap<String, Played>,
     /// Bytes on disk, for the games that are there.
@@ -145,6 +147,7 @@ impl State {
             log: None,
             log_due: 0.0,
             panel: None,
+            found: None,
             settings: Settings::default(),
             played: HashMap::new(),
             sizes: HashMap::new(),
@@ -500,6 +503,7 @@ impl State {
                 self.sizes = sizes;
                 self.resort();
             }
+            Event::Found { games, without, trouble } => self.found(games, &without, trouble),
             Event::Plan { slug, plan } => return self.planned(&slug, plan),
             Event::Done { job, result } => self.done(job, result),
         }
@@ -545,6 +549,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
         changed |= s.handle(event);
     }
+    changed |= s.offer_found();
     let snap = std::mem::take(&mut s.snap);
     changed |= s.update_backdrop(tx);
     changed |= s.clear_old_news(tx);

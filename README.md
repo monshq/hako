@@ -27,13 +27,39 @@ target/release/gameui help # the terminal commands: run, stop, list, add, scan, 
 | `~/.cache/wingame` | covers and logs |
 | `~/Games/prefixes/<slug>` | a Wine prefix per game (`prefixes` in the settings file) |
 
-## Finding games
+## Adding games
 
-The settings hold folders full of games; “Look for new games”, or `gameui scan`, registers what's new in
-them. Each folder inside counts as one game, however deep its program sits. If it has several games in
-folders of their own, such as the seasons of a series, each becomes a game. “Add game” and `gameui add`
-treat the folder they're given the same way. `src/folders.rs` has the rules; they also decide which
-folder a game's size is measured in and which one “Show in file manager” opens.
+“Add game” takes the folder of one game, “Add folder…” in the settings one that's full of them, each with
+a category for what's found there. A folder full of games is also kept in the settings, so “Look for new
+games” finds later arrivals. Either way you get a list to correct before anything is added.
+
+Each folder inside counts as one game, however deep its program sits. If it has several games in folders
+of their own, such as the seasons of a series, each becomes a game. `src/folders.rs` has the rules; they
+also decide which folder a game's size is measured in, which one “Show in file manager” opens, and what
+uninstalling removes.
+
+With an LLM chosen in the settings, it goes over the list first: it corrects titles and programs, and
+finds covers, Steam ids and save folders. That runs `claude` or `opencode` with any model they know, also
+local ones. It can only read in the folders searched, and search the web; names of games do end up in those
+searches. What it's told is in `src/discover.md`, and its last question and answer in
+`~/.local/share/gameui/llm`.
+
+`gameui scan` does the same in the terminal without showing the list first; `gameui add` adds a folder
+without any LLM.
+
+## Uninstalling
+
+“Uninstall…” in a game's menu moves its folder to the trash, or deletes it. If other things lie around the
+game, such as patches or archives, it asks whether they go too. It never touches a folder that has another
+game in it. The Wine prefix stays unless you tick it, and playtime always does. Saves in the game's
+folder are copied to `~/.local/share/gameui/saves` first. When a game of the same title is added again, it
+gets its old playtime and prefix back.
+
+## Save folders
+
+`SAVES=` in a config says where a game's saves are, the way game wikis write it: `%APPDATA%\Studio\Game`,
+`%GAME%\save` (beside the program), or `~/.config/game` for native games. “Show save files” in the menu
+opens it. The LLM finds it for new games; for those you have, `gameui llm` (below) asks for it too.
 
 ## Where games open
 
@@ -72,7 +98,7 @@ time asleep. `gameui import-lutris` takes over Lutris's hours; importing again r
 | Tab | Moves to the categories and notices |
 
 With the mouse: the selection follows the pointer, a double click launches, and a right click opens the
-game's menu: play or stop, show its folder, settings.
+game's menu.
 
 The window opens on "General": games without a category. The others, and "All", are one step away,
 and the search covers the selected one.
@@ -123,6 +149,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 
 - `src/library.rs` evaluates the configs with bash, `curate.rs` changes them, `add.rs` writes new ones.
 - `src/folders.rs` tells which folder is which game's, and `cards.rs` which graphics cards there are.
+- `src/discover.rs` has the LLM check new games; `saves.rs`, `uninstall.rs` and `trash.rs` do what they're called.
 - `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
   `gameui run`, seeing which games run, reading logs.
 - `src/playtime.rs`, `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
