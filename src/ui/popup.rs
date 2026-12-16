@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -19,6 +19,7 @@ use crate::desktop;
 use crate::filter::Category;
 use crate::launch::Launcher;
 use crate::library::own_program;
+use crate::waydroid::arguments;
 use crate::process::Runner;
 use crate::settings::{Dirs, TrayClick};
 
@@ -161,7 +162,10 @@ pub fn run(hidden: bool) -> Result<(), String> {
         TrayEvent::Menu(id) => match id.as_str() {
             "show" => surface.update(State::open_popup),
             "library" => open_library(&surface),
-            "quit" => quitting.quit(),
+            "quit" => {
+                close_libraries();
+                quitting.quit();
+            }
             _ => {}
         },
         _ => {}
@@ -215,9 +219,49 @@ fn open_library(launcher: &OverlayHandle<State>) {
     }
 }
 
+/// Closes the library's window, as quitting is about all of hako. Games go on.
+fn close_libraries() {
+    let pids = libraries(Path::new("/proc"), &own_program());
+    if !pids.is_empty() && let Err(e) = Command::new("kill").args(pids.iter().map(u32::to_string)).status() {
+        eprintln!("hako: couldn't close the library: {e}");
+    }
+}
+
+/// The processes of the library: this same program, without a command to do something else.
+fn libraries(proc: &Path, program: &Path) -> Vec<u32> {
+    let pids = fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    let is_library = |pid: &u32| {
+        // An update since it was opened leaves this mark.
+        let exe = fs::read_link(proc.join(format!("{pid}/exe"))).unwrap_or_default();
+        let exe = exe.to_string_lossy();
+        Path::new(exe.strip_suffix(" (deleted)").unwrap_or(&exe)) == program
+            && arguments(proc, *pid).iter().skip(1).all(String::is_empty)
+    };
+    pids.filter(is_library).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_finds_the_library_but_no_game_that_runs() {
+        let proc = tempfile::tempdir().unwrap();
+        let process = |pid: u32, exe: &str, cmdline: &str| {
+            let dir = proc.path().join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            std::os::unix::fs::symlink(exe, dir.join("exe")).unwrap();
+            fs::write(dir.join("cmdline"), cmdline).unwrap();
+        };
+        process(1, "/bin/hako", "hako\0launcher\0");
+        process(2, "/bin/hako", "hako\0run\0moss\0");
+        process(3, "/bin/hako (deleted)", "/bin/hako\0");
+        process(4, "/bin/hako", "hako\0");
+        process(5, "/elsewhere/hako", "hako\0");
+        let mut found = libraries(proc.path(), Path::new("/bin/hako"));
+        found.sort_unstable();
+        assert_eq!(found, [3, 4]);
+    }
 
     #[test]
     fn it_fits_the_screen_in_the_middle() {

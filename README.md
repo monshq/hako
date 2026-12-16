@@ -150,7 +150,7 @@ The corner of a cover has the usual time, or a stopwatch during the very first s
 launcher stays and says why. Escape, a click outside or the same command again hide it.
 
 It keeps running in the background, so it opens at once the next time. A click on its tray icon opens
-the library, or the launcher if the settings say so, and the icon's menu has both, and quits. For niri:
+the library, or the launcher if the settings say so, and the icon's menu has both, and quits, which closes the library too. For niri:
 
 ```kdl
 spawn-at-startup "hako" "launcher" "--hidden"
