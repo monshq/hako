@@ -2,14 +2,16 @@
 
 *Hako* (箱) is Japanese for “box”, which is where games used to come in.
 
-A launcher for Windows games (through umu and GE-Proton) and native ones, written with
+A launcher for Windows games (through umu and GE-Proton), native ones and Android ones (through
+Waydroid), written with
 [Rune](https://github.com/anomalyco/rune). One program is both the window and a set of terminal
 commands.
 
 ## Build and run
 
 Needs a Rust toolchain (1.99), a C compiler, `bash`, `setsid` (util-linux) and Vulkan drivers. To run
-Windows games: `umu-launcher`. Optional: `7z` and `curl` for Cheat Engine.
+Windows games: `umu-launcher`. Optional: `7z` and `curl` for Cheat Engine,
+`waydroid` and `adb` for Android games.
 
 ```sh
 cargo build --release      # several minutes the first time: Rune is built from source
@@ -51,6 +53,27 @@ searches. What it's told is in `src/discover.md`, and its last question and answ
 
 `hako scan` does the same in the terminal without showing the list first; `hako add` adds a folder
 without any LLM.
+
+## Android games
+
+They run in [Waydroid](https://waydro.id), where they have to be installed already. Their configs are
+written by hand, with the app's package instead of a program:
+
+```sh
+NAME="Azur Lane"
+ANDROID="com.YoStarEN.AzurLane"
+ALAS="$HOME/projects/AzurLaneAutoScript" # optional
+CATEGORIES=("Android")
+```
+
+Launching one starts Waydroid if need be, waits until Android can reach the app's files, and opens its
+window. `waydroid prop set persist.waydroid.multi_windows true` gives each app a window of its own.
+Stopping it stops Waydroid too, unless another app is open in it. With `ALAS=`,
+[AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) starts playing along with the game and
+stops with it; its instance has to be the one called `alas`. What it plays doesn't count as playtime.
+
+Above the games of a category with Android ones is how Waydroid does and what ALAS is doing, with
+buttons to restart and stop them. `hako restart <slug>` restarts Waydroid and then the game.
 
 ## Uninstalling
 
@@ -178,13 +201,15 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/discover.rs` has the LLM check new games; `saves.rs`, `uninstall.rs` and `trash.rs` do what they're called.
 - `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
   `hako run`, seeing which games run, reading logs.
+- `src/waydroid.rs` is all about Android, and `alas.rs` about ALAS.
 - `src/playtime.rs`, `startup.rs` (how long starts take), `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
   `desktop.rs` (workspaces) do what they're called.
 - `src/filter.rs` decides what the grid shows: the category and the search.
 - `src/cli.rs` is the commands, and `src/llm.md` what an LLM is told.
 - `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is the grid, `panels.rs`
   the settings and the game page, `bolts.rs` the digits of start times, `effects.rs` the light around covers, `backdrop.rs` the blurred
-  picture behind them, `popup.rs` the launcher with its tray icon.
+  picture behind them, `popup.rs` the launcher with its tray icon, `android.rs` what's
+  above Android games.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To
 move it, change every `rev`, compare `[patch.crates-io]` with Rune's own, and open a real window:

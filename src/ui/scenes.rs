@@ -2,6 +2,7 @@
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
 use super::{Load, Models, ProtonUpdate, Notice, Popup, State};
+use crate::alas::Doing;
 use crate::discover::Model;
 use crate::filter::Category;
 use crate::library;
@@ -10,6 +11,7 @@ use crate::add::Proposal;
 use crate::proton::Step;
 use crate::settings::{Agent, Dirs, GameFolder, Llm};
 use crate::uninstall::{Place, Plan};
+use crate::waydroid::Status;
 
 type Scene = (&'static str, fn(&mut State));
 
@@ -58,6 +60,17 @@ pub(super) const SCENES: &[Scene] = &[
         for activity in s.activity.values_mut() {
             activity.started = Some(-9.6);
         }
+    }),
+    ("android", |s| {
+        load(s);
+        android(s);
+    }),
+    ("android-stopped", |s| {
+        load(s);
+        android(s);
+        (s.waydroid, s.running) = (None, Default::default());
+        s.activity.clear();
+        s.alas.values_mut().for_each(|doing| *doing = Doing::NeedsYou { since: "08:05".into() });
     }),
     ("failed", failed),
     ("failed-log", |s| {
@@ -165,6 +178,23 @@ fn load(s: &mut State) {
     }
     for (_, image) in s.covers.values() {
         image.wait().ok(); // Snapshots can't wait for the decoder.
+    }
+}
+
+/// Makes two of the games Android ones, one of them with an ALAS, and shows their category.
+pub(super) fn android(s: &mut State) {
+    let mut library = s.library.clone();
+    for game in library.games.iter_mut().filter(|g| ["harbor-lights", "kitefall"].contains(&g.slug.as_str())) {
+        (game.android, game.categories) = (format!("com.example.{}", game.slug), vec!["Android".into()]);
+    }
+    s.category = Category::Named("Android".into());
+    s.set_library(library);
+    s.waydroid = Some(Status { paused: false, minutes: 192, memory: Some(2_910_000_000), cpu: Some(64) });
+    s.alas.insert("harbor-lights".into(), Doing::Waiting { task: "Research".into(), until: "12:16".into() });
+    s.running.insert("harbor-lights".into());
+    s.track_activity(&s.running.clone());
+    for (_, image) in s.covers.values() {
+        image.wait().ok();
     }
 }
 

@@ -86,6 +86,7 @@ pub fn describe(game: &Game) -> Value {
         "slug": game.slug,
         "name": game.name,
         "exe": game.exe,
+        "android": game.android,
         "appid": game.appid,
         "categories": game.categories,
         "saves": game.saves,
@@ -297,7 +298,7 @@ mod tests {
             fs::write(paths.configs.join("moss.conf"), config).unwrap();
             let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().into() };
             let settings = Settings::default();
-            let launcher = Launcher { dirs, settings, protons: dir.path().into(), cards: Vec::new(), online: false };
+            let launcher = Launcher { dirs, settings, protons: dir.path().into(), cards: Vec::new(), online: false, waydroid: Default::default() };
             Setup { dir, launcher }
         }
 

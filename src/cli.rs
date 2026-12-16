@@ -20,6 +20,7 @@ hako launcher [--hidden]    show the launcher above all windows, or hide it agai
                             background (--hidden: start it there, without showing it)
 hako run <slug> [args...]   start a game and wait for it
 hako stop <slug>            end a running game
+hako restart <slug>         restart Waydroid with an Android game in it, and wait for the game
 hako list                   show every game, with its playtime
 hako log <slug>             show the last run's log
 hako open <slug>            open the game's folder
@@ -64,6 +65,7 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         ("launcher", [hidden]) if hidden == "--hidden" => done(crate::ui::run_launcher(true)),
         ("run", [slug, extra @ ..]) => launcher().run(slug, extra),
         ("stop" | "kill", [slug]) => done(launcher().stop(slug)),
+        ("restart", [slug]) => launcher().restart(slug),
         ("list", []) => done(list()),
         ("log", [slug]) => with_file(Command::new("less").arg("+G"), &Paths::from_env().log(slug)),
         ("edit", [slug]) => with_file(&mut editor(), &Paths::from_env().configs.join(format!("{slug}.conf"))),
@@ -126,6 +128,9 @@ fn with_file(command: &mut Command, file: &Path) -> Result<i32, String> {
 fn open(slug: &str) -> Result<i32, String> {
     let library = load()?;
     let game = library.get(slug).ok_or_else(|| format!("no game has the slug “{slug}”"))?;
+    if game.is_android() {
+        return Err(format!("{} is in Waydroid's storage", game.name));
+    }
     let folder = folders::home(game, &Dirs::from_env().settings().game_folders);
     Command::new("xdg-open").arg(folder).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("xdg-open: {e}"))
 }

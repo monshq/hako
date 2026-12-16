@@ -8,6 +8,7 @@ use rune_kit::{
 
 use super::spinner::spinner;
 use super::{bolts, effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
+use crate::alas::Doing;
 use crate::filter::Category;
 use crate::folders;
 use crate::library::Game;
@@ -28,7 +29,7 @@ pub(super) const RADIUS: f32 = 10.0;
 /// The launcher's corners.
 const POPUP_RADIUS: f32 = 16.0;
 const GAP: f32 = 18.0;
-const PAD: f32 = 24.0;
+pub(super) const PAD: f32 = 24.0;
 const TITLE: f32 = 54.0;
 /// Room above the first row for the effects around its covers.
 const GRID_TOP: f32 = 24.0;
@@ -72,7 +73,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         log_dialog(s, log, cx.window_size(), &k, &mut layer);
     }
     // Keyed, since it would lose its scroll position when the backdrop before it comes or goes.
-    let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, width, &k)).child(match &s.load {
+    let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, width, &k)).children(super::android::section(s, width, &k)).child(match &s.load {
         Load::Loading => message(&k, Some(spinner(&k)), "Loading games…", "", None),
         Load::Failed(error) => {
             let retry = Button::new("Try again").on_press(|s: &mut State| s.reload()).build(&k);
@@ -262,6 +263,15 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     if let Some(badge) = status {
         cover = cover.child(el().pin(Some(8.0), Some(8.0), None, None).child(badge.build(k)));
     }
+    // What its ALAS is up to, above the bar of a start.
+    let helper = s.alas.get(&game.slug).and_then(|doing| {
+        let needs_you = matches!(doing, Doing::NeedsYou { .. });
+        Some(Badge::new(doing.short()?).variant(if needs_you { BadgeVariant::Danger } else { BadgeVariant::Accent }).build(k).key("alas"))
+    });
+    if let Some(badge) = helper {
+        let bottom = if starting { 24.0 } else { 8.0 };
+        cover = cover.child(el().pin(None, None, Some(bottom), Some(8.0)).child(badge));
+    }
     cover = match start {
         Some((elapsed, Some(expected))) => cover.child(progress_bar(startup::progress(elapsed, expected) as f32, width, k)),
         _ => cover,
@@ -363,14 +373,20 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
     } else {
         item("Play", |s, slug, _| s.launch(slug))
     };
+    let android = s.library.get(slug).is_some_and(Game::is_android);
     let menu = Menu::new("game-menu").label("Game").open(true).at(at.x, at.y).item(play).on_close(|s: &mut State| s.menu = None);
+    let menu = match s.alas.get(slug) {
+        Some(doing) if doing.plays() => menu.item(item("Stop ALAS", |s, slug, _| s.stop_alas(slug))),
+        Some(_) => menu.item(item("Start ALAS", |s, slug, _| s.start_alas(slug)).disabled(!s.is_running(slug))),
+        None => menu,
+    };
     if s.popup.is_some() {
         // The rest opens windows, which would be under the launcher, or is the library's business.
         menu.build(k, layer);
         return;
     }
     menu
-        .item(item("Show in file manager", |s, slug, tx| s.show_folder(slug, tx)))
+        .item(item("Show in file manager", |s, slug, tx| s.show_folder(slug, tx)).disabled(android))
         .item(item("Show save files", |s, slug, tx| s.show_saves(slug, tx)).disabled(!has_saves))
         .item(item("Settings…", |s, slug, _| s.open_game(slug)).shortcut("Ctrl+E"))
         .separator()

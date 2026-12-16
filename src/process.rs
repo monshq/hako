@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::launch;
 use crate::library::{Game, Paths};
+use crate::waydroid;
 
 /// The most of a log worth showing; Proton logs can grow to hundreds of megabytes.
 const LOG_TAIL: u64 = 256 * 1024;
@@ -166,6 +167,7 @@ pub enum Stage {
 /// Launching marks every process of a game through the environment: `WINEPREFIX` is named after
 /// the slug, and native games get `SDL_APP_ID=wingame_<slug>`. Other commands (cfg, ce) share the
 /// prefix, so the process must also be about the game's own executable.
+/// Android apps run out of sight in their container; theirs is the `hako run` that looks after them.
 pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
     let mut found = BTreeMap::new();
     for (_, slug, stage) in processes(games, proc) {
@@ -177,11 +179,20 @@ pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
 
 fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
     let Ok(entries) = fs::read_dir(proc) else { return Vec::new() };
+    let android: Vec<&Game> = games.iter().filter(|g| g.is_android()).collect();
     let about = |dir: fs::DirEntry| {
         let pid = dir.file_name().to_str()?.parse().ok()?;
+        if !android.is_empty() {
+            let args = waydroid::arguments(proc, pid);
+            // `hako run <slug>`, or a script that stands in for it.
+            let runs = |g: &&&Game| args.iter().skip(1).take(3).collect::<Vec<_>>().windows(2).any(|a| a[0] == "run" && *a[1] == g.slug);
+            if let Some(game) = android.iter().find(runs) {
+                return Some((pid, game.slug.clone(), Stage::Launcher));
+            }
+        }
         // Processes of other users, and ones that just ended, can't be read.
         let (slug, native) = marked(&fs::read(dir.path().join("environ")).ok()?)?;
-        let game = games.iter().find(|g| g.slug == slug)?;
+        let game = games.iter().find(|g| g.slug == slug && !g.is_android())?;
         let cmdline = fs::read(dir.path().join("cmdline")).unwrap_or_default();
         let args: Vec<_> = cmdline.split(|b| *b == 0).map(String::from_utf8_lossy).collect();
         let stage = if native { native_stage(&game.exe, &args) } else { windows_stage(&game.exe, &args) };
@@ -283,6 +294,10 @@ impl Readiness {
 /// executable when a game was started without an id.
 pub fn owns_window(game: &Game, app_id: &str) -> bool {
     let id = app_id.to_lowercase();
+    if game.is_android() {
+        // Without windows for each app, Waydroid has one for all of Android.
+        return id == "waydroid" || id == launch::window_id(game).to_lowercase();
+    }
     id == launch::window_id(game) || id == file_name(&game.exe)
 }
 
@@ -301,6 +316,25 @@ pub fn pids(game: &Game, proc: &Path) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_android_game_runs_while_something_looks_after_it() {
+        let proc = tempfile::tempdir().unwrap();
+        let process = |pid: u32, args: &[&str]| {
+            let dir = proc.path().join(pid.to_string());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("cmdline"), args.join("\0")).unwrap();
+            fs::write(dir.join("environ"), "").unwrap();
+        };
+        let games = [Game { slug: "azur".into(), android: "com.example.Azur".into(), ..Game::default() }];
+        process(7, &["com.example.Azur"]);
+        process(8, &["hako", "stop", "azur"]);
+        process(9, &["hako", "run", "azure"]);
+        assert!(running(&games, proc.path()).is_empty());
+        process(10, &["/bin/hako", "run", "azur"]);
+        assert_eq!(running(&games, proc.path()), [("azur".to_owned(), Stage::Launcher)].into());
+        assert_eq!(pids(&games[0], proc.path()), [10]);
+    }
 
     fn fake(dir: &Path) -> Runner {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/bin/wingame");

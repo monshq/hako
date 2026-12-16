@@ -20,7 +20,7 @@ fn parts() -> (Launcher, Runner, tempfile::TempDir) {
     std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
     let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
     let protons = dir.path().join("protons");
-    let launcher = Launcher { dirs, settings: Settings::default(), protons, cards: vec!["nvidia", "amd"], online: false };
+    let launcher = Launcher { dirs, settings: Settings::default(), protons, cards: vec!["nvidia", "amd"], online: false, waydroid: crate::waydroid::testing::fake(dir.path()) };
     (launcher, runner, dir)
 }
 
@@ -602,4 +602,24 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
     assert!((9.5..11.0).contains(&expected), "{expected}");
     start(&mut w, 5.0);
     assert!(w.rt.find("progress").is_some() && w.rt.find("stopwatch").is_none());
+}
+
+#[test]
+fn the_android_category_tells_about_waydroid() {
+    let mut w = Window::open();
+    assert!(w.rt.find("android").is_none());
+    w.rt.update(|s, _| scenes::android(s));
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.find("restart-waydroid").is_some() && w.rt.find("switch-alas").is_some() && w.rt.find("alas").is_some());
+    // Nothing to restart once it's stopped; ALAS is still there to tell about.
+    let alas = HashMap::from([("harbor-lights".to_owned(), Doing::NeedsYou { since: "08:05".into() })]);
+    assert!(w.rt.state.handle(Event::Android { waydroid: None, alas: alas.clone() }));
+    w.rt.update(|_, _| ());
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.find("restart-waydroid").is_none() && w.rt.find("switch-alas").is_some());
+    w.rt.update(|s, tx| {
+        s.category = Category::General;
+        s.filter_changed(tx);
+    });
+    assert!(!w.rt.state.handle(Event::Android { waydroid: Some(Status::default()), alas }), "nobody sees it");
 }

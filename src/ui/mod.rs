@@ -1,6 +1,7 @@
 //! The window: its state, what input does to it, and how it starts.
 
 mod backdrop;
+mod android;
 mod backend;
 mod bolts;
 mod effects;
@@ -18,6 +19,7 @@ use std::time::Duration;
 use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, PointerPress, SurfaceFit, TextEdit, Tx, Waker};
 use rune_kit::AnsiLog;
 
+use crate::alas::Doing;
 use crate::filter::{self, Category, Filter};
 use crate::discover::Model;
 use crate::folders;
@@ -27,6 +29,7 @@ use crate::playtime::Played;
 use crate::process::{Exit, Runner};
 use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
+use crate::waydroid::Status;
 use backend::{Backend, Event};
 use panels::{Panel, Review};
 pub use popup::run as run_launcher;
@@ -88,6 +91,10 @@ pub struct State {
     sizes: HashMap<String, u64>,
     /// The game whose menu is open, and where.
     menu: Option<(String, PointerPress)>,
+    /// How Waydroid does, or `None` while it's stopped.
+    waydroid: Option<Status>,
+    /// What the ALAS of each game that has one is doing.
+    alas: HashMap<String, Doing>,
     /// Background jobs that run, by what they're about.
     jobs: BTreeSet<String>,
     log_text: AnsiLog,
@@ -205,6 +212,8 @@ impl State {
             starts: HashMap::new(),
             sizes: HashMap::new(),
             menu: None,
+            waydroid: None,
+            alas: HashMap::new(),
             jobs: BTreeSet::new(),
             log_text: AnsiLog::new(),
             snap: false,
@@ -562,6 +571,12 @@ impl State {
                 if waiting.is_some_and(|slug| ready.contains(slug)) {
                     self.close_popup();
                 }
+            }
+            Event::Android { waydroid, alas } => {
+                // Its numbers hardly ever stand still, but mostly nobody sees them.
+                let news = alas != self.alas || self.shows_android();
+                (self.waydroid, self.alas) = (waydroid, alas);
+                return news;
             }
             Event::Exited { slug, exit } => self.exited(slug, exit),
             Event::Played(played) if played == self.played => return false,

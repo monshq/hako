@@ -14,12 +14,14 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+use crate::alas::Alas;
 use crate::cards;
 use crate::desktop::{self, Desktop};
 use crate::library::{self, Game};
-use crate::playtime::Records;
+use crate::playtime::{Recorder, Records};
 use crate::process;
 use crate::settings::{Dirs, Settings};
+use crate::waydroid::{self, Stopped, Waydroid};
 
 /// What a game ended by [`stop`] exits with, as if by Ctrl+C: not a failure.
 pub const STOPPED: i32 = 130;
@@ -28,6 +30,11 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 
 type Environment = BTreeMap<OsString, OsString>;
 
+/// Whether it's a Windows program, with a Wine prefix and all.
+pub fn uses_wine(game: &Game) -> bool {
+    !is_native(game) && !game.is_android()
+}
+
 pub fn is_native(game: &Game) -> bool {
     game.exe.ends_with(".sh")
 }
@@ -35,6 +42,9 @@ pub fn is_native(game: &Game) -> bool {
 /// The app id of a game's windows, the same for every game of a kind so one window rule can cover
 /// them all: `wingame_<slug>` for native ones, `steam_app_<…>` for the others.
 pub fn window_id(game: &Game) -> String {
+    if game.is_android() {
+        return waydroid::window_id(&game.android);
+    }
     if is_native(game) { format!("wingame_{}", game.slug) } else { format!("steam_app_{}", steam_id(game)) }
 }
 
@@ -54,6 +64,7 @@ pub struct Launcher {
     pub cards: Vec<&'static str>,
     /// Whether to look for covers on Steam.
     pub online: bool,
+    pub waydroid: Waydroid,
 }
 
 impl Launcher {
@@ -61,7 +72,7 @@ impl Launcher {
         let home = std::env::home_dir().unwrap_or_default();
         let dirs = Dirs::from_env();
         let protons = library::xdg("XDG_DATA_HOME", &home, ".local/share").join("Steam/compatibilitytools.d");
-        Launcher { settings: dirs.settings(), dirs, protons, cards: cards::installed(Path::new("/sys/class/drm")), online: true }
+        Launcher { settings: dirs.settings(), dirs, protons, cards: cards::installed(Path::new("/sys/class/drm")), online: true, waydroid: Waydroid::default() }
     }
 
     pub fn game(&self, slug: &str) -> Result<Game, String> {
@@ -133,8 +144,8 @@ impl Launcher {
     /// Runs a Windows program in a game's prefix and waits for it.
     pub fn run_in_prefix(&self, slug: &str, program: &[String]) -> Result<i32, String> {
         let game = self.game(slug)?;
-        if is_native(&game) {
-            return Err(format!("{} runs natively; it has no Wine prefix", game.name));
+        if !uses_wine(&game) {
+            return Err(format!("{} isn't a Windows game; it has no Wine prefix", game.name));
         }
         let env = self.environment(&game)?;
         fs::create_dir_all(self.prefix(slug)).map_err(|e| e.to_string())?;
@@ -145,6 +156,9 @@ impl Launcher {
     /// Runs a game until it ends, and returns its exit code.
     pub fn run(&self, slug: &str, extra: &[String]) -> Result<i32, String> {
         let game = self.game(slug)?;
+        if game.is_android() {
+            return self.run_android(&game);
+        }
         let exe = Path::new(&game.exe);
         if !exe.is_file() {
             return Err(format!("{} isn't there. Is its drive mounted?", game.exe));
@@ -209,6 +223,9 @@ impl Launcher {
     /// Ends a running game, however it was started.
     pub fn stop(&self, slug: &str) -> Result<(), String> {
         let game = self.game(slug)?;
+        if game.is_android() {
+            return self.stop_android(&game);
+        }
         let pids = process::pids(&game, Path::new("/proc"));
         if pids.is_empty() {
             return Err(format!("{} isn't running", game.name));
@@ -226,6 +243,180 @@ impl Launcher {
             Err(e) => Err(e.to_string()),
         }
     }
+}
+
+/// What's written in the stop mark of an Android game to have it start again.
+const AGAIN: &str = "again";
+/// An app that restarts itself, as ALAS has it do, has no window for a moment.
+const WINDOW_GONE: Duration = Duration::from_secs(10);
+/// How long to wait for its first one.
+const WINDOW_COMES: Duration = Duration::from_secs(120);
+
+/// Android games. `hako run` is all there is of them outside the container, so it's what others
+/// look for, and what does the stopping: others leave a mark for it.
+impl Launcher {
+    fn run_android(&self, game: &Game) -> Result<i32, String> {
+        let mark = self.stop_mark(&game.slug);
+        if !self.runners(game).is_empty() {
+            return Err(format!("{} is already running", game.name));
+        }
+        let log = self.dirs.paths.log(&game.slug);
+        let log = start_log(&log, &format!("== {} via Waydroid", game.name)).map_err(|e| format!("{}: {e}", log.display()))?;
+        fs::remove_file(&mark).ok();
+        let records = Records::new(&self.dirs.data);
+        report(records.recover());
+        let mut recorder = records.start(&game.slug).map_err(|e| eprintln!("hako: no playtime: {e}")).ok();
+        let result = loop {
+            match self.android_session(game, &log, &mark, &mut recorder, show_alas) {
+                Ok(()) => break Ok(0),
+                Err(Stopped::Failed(e)) => break Err(e),
+                Err(Stopped::Asked) => {
+                    let again = fs::read_to_string(&mark).is_ok_and(|s| s == AGAIN);
+                    fs::remove_file(&mark).ok();
+                    let ended = self.end_android(game, again);
+                    match (ended, again) {
+                        (Err(e), _) => break Err(e),
+                        (Ok(()), true) => {}
+                        (Ok(()), false) => break Ok(STOPPED),
+                    }
+                }
+            }
+        };
+        if let Some(recorder) = recorder {
+            report(recorder.finish());
+        }
+        result
+    }
+
+    /// Opens the game with its ALAS, and stays until both are done.
+    fn android_session(&self, game: &Game, mut log: &File, mark: &Path, recorder: &mut Option<Recorder>, show: fn(Alas, File)) -> Result<(), Stopped> {
+        let asked = || mark.exists();
+        let desktop = desktop::current();
+        let windows = || desktop.as_ref().and_then(|d| d.windows()).unwrap_or_default();
+        let has_window = || match &desktop {
+            Some(_) => windows().iter().any(|w| process::owns_window(game, &w.app_id)),
+            None => self.waydroid.has_process(&game.android),
+        };
+        if let Some(recorder) = recorder {
+            recorder.count(false);
+        }
+        if !has_window() {
+            self.waydroid.open(&game.android, log, &asked)?;
+        }
+        let alas = game.alas();
+        if let Some(alas) = &alas {
+            let showing = windows().iter().any(|w| crate::alas::is_window(&w.app_id));
+            match (alas.start(), log.try_clone()) {
+                // The game can do without.
+                (Err(e), _) => drop(writeln!(log, "ALAS: {e}")),
+                (Ok(()), Ok(log)) if !showing => show(alas.clone(), log),
+                _ => {}
+            }
+        }
+        let (began, mut seen, mut beat) = (Instant::now(), None, Instant::now());
+        loop {
+            if asked() {
+                return Err(Stopped::Asked);
+            }
+            let (window, plays) = (has_window(), alas.as_ref().is_some_and(|a| a.doing().plays()));
+            if window {
+                seen = Some(Instant::now());
+            }
+            match seen {
+                // ALAS closes and opens the game as it needs.
+                _ if plays => {}
+                Some(seen) if seen.elapsed() > WINDOW_GONE => return Ok(()),
+                None if began.elapsed() > WINDOW_COMES => return Err(Stopped::Failed("Its window never opened".into())),
+                _ => {}
+            }
+            if let Some(recorder) = recorder {
+                // What ALAS plays isn't playing.
+                recorder.count(window && !plays);
+                if beat.elapsed() >= HEARTBEAT {
+                    beat = Instant::now();
+                    report(recorder.beat());
+                }
+            }
+            std::thread::sleep(self.waydroid.settle);
+        }
+    }
+
+    /// Ends the game and its ALAS, and Waydroid with them unless another app is open there.
+    fn end_android(&self, game: &Game, all: bool) -> Result<(), String> {
+        game.alas().map_or(Ok(()), |alas| alas.quit())?;
+        let windows = desktop::current().and_then(|d| d.windows()).unwrap_or_default();
+        let others = windows.iter().any(|w| waydroid::is_window(&w.app_id) && !process::owns_window(game, &w.app_id));
+        if others && !all {
+            return if self.waydroid.close(&game.android) { Ok(()) } else { Err("Android didn't answer".into()) };
+        }
+        self.waydroid.stop()
+    }
+
+    /// The other processes that look after the game.
+    fn runners(&self, game: &Game) -> Vec<u32> {
+        let pids = process::pids(game, Path::new("/proc"));
+        pids.into_iter().filter(|pid| *pid != std::process::id()).collect()
+    }
+
+    fn mark(&self, slug: &str, what: &str) -> Result<(), String> {
+        fs::create_dir_all(&self.dirs.data).and_then(|()| fs::write(self.stop_mark(slug), what)).map_err(|e| e.to_string())
+    }
+
+    fn stop_android(&self, game: &Game) -> Result<(), String> {
+        if self.runners(game).is_empty() {
+            return self.end_android(game, false);
+        }
+        self.mark(&game.slug, "")?;
+        let began = Instant::now();
+        while !self.runners(game).is_empty() {
+            if began.elapsed() > Duration::from_secs(90) {
+                return Err(format!("{} didn't stop", game.name));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    }
+
+    /// Restarts Waydroid with an Android game in it. Whoever runs the game does it, or else this does,
+    /// and then stays for as long as the game.
+    pub fn restart(&self, slug: &str) -> Result<i32, String> {
+        let game = self.game(slug)?;
+        if !game.is_android() {
+            return Err(format!("{} isn't an Android game", game.name));
+        }
+        if !self.runners(&game).is_empty() {
+            return self.mark(slug, AGAIN).map(|()| 0);
+        }
+        self.end_android(&game, true)?;
+        self.run_android(&game)
+    }
+
+    /// Restarts Waydroid, with the game that runs in it if there is one.
+    pub fn restart_waydroid(&self, games: &[Game]) -> Result<(), String> {
+        if let Some(game) = games.iter().find(|g| g.is_android() && !self.runners(g).is_empty()) {
+            return self.mark(&game.slug, AGAIN);
+        }
+        fs::create_dir_all(&self.dirs.data).map_err(|e| e.to_string())?;
+        let log = File::create(self.dirs.data.join("waydroid.log")).map_err(|e| e.to_string())?;
+        self.waydroid.restart(&log)
+    }
+
+    /// Stops Waydroid, with the games that run in it.
+    pub fn stop_waydroid(&self, games: &[Game]) -> Result<(), String> {
+        for game in games.iter().filter(|g| g.is_android() && !self.runners(g).is_empty()) {
+            self.stop_android(game)?;
+        }
+        self.waydroid.stop()
+    }
+}
+
+/// Opens the page of ALAS once it's there, which takes a while.
+fn show_alas(alas: Alas, mut log: File) {
+    std::thread::spawn(move || {
+        if let Err(e) = alas.open() {
+            writeln!(log, "ALAS: {e}").ok();
+        }
+    });
 }
 
 fn report(result: io::Result<()>) {
@@ -254,7 +445,7 @@ fn config_environment(config: &Path) -> Result<Environment, String> {
     const SCRIPT: &str = r#"
         exec 3>&1 >/dev/null </dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' ARGS=() CATEGORIES=()
         source "$1" 3>&-
         env -0 >&3
     "#;
@@ -336,7 +527,7 @@ pub(crate) mod testing {
             fs::create_dir_all(at("protons/GE-Proton9-20/files/bin")).unwrap();
             fs::create_dir_all(at("protons/GE-Proton11-7")).unwrap();
             let settings = Settings { prefixes: at("prefixes"), ..Settings::default() };
-            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons"), cards: vec!["nvidia", "amd"], online: false };
+            let launcher = Launcher { dirs: Dirs { paths, data: at("data"), config: at("config") }, settings, protons: at("protons"), cards: vec!["nvidia", "amd"], online: false, waydroid: waydroid::testing::fake(dir.path()) };
             Setup { dir, launcher }
         }
 
@@ -420,6 +611,29 @@ mod tests {
             }
             assert_eq!(running.join().unwrap(), Ok(STOPPED));
         });
+    }
+
+    #[test]
+    fn android_games_run_with_their_alas_until_stopped() {
+        let s = Setup::new();
+        crate::alas::testing::fake(s.dir.path());
+        let game = s.game("azur", "NAME=Azur\nANDROID=com.example.Azur\nALAS={dir}/alas\nCATEGORIES=(Android)");
+        assert!(game.is_android() && !uses_wine(&game) && window_id(&game) == "waydroid.com.example.Azur");
+        assert!(process::owns_window(&game, "waydroid.com.example.Azur") && !process::owns_window(&game, ""));
+        let (launcher, alas) = (&s.launcher, game.alas().unwrap());
+        let mark = launcher.stop_mark("azur");
+        fs::create_dir_all(&launcher.dirs.data).unwrap();
+        let log = File::create(s.dir.path().join("log")).unwrap();
+        std::thread::scope(|scope| {
+            let session = scope.spawn(|| launcher.android_session(&game, &log, &mark, &mut None, |_, _| ()));
+            crate::alas::testing::wait(|| alas.doing().plays());
+            assert!(launcher.waydroid.has_process("com.example.Azur") && !session.is_finished());
+            launcher.mark("azur", "").unwrap();
+            assert_eq!(session.join().unwrap(), Err(Stopped::Asked));
+        });
+        launcher.end_android(&game, true).unwrap();
+        assert!(!alas.doing().plays() && !launcher.waydroid.is_up());
+        assert!(launcher.run_in_prefix("azur", &["winecfg".into()]).is_err());
     }
 
     type Moves = Arc<Mutex<Vec<(u64, String, bool)>>>;

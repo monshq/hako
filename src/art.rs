@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::curate::CoverSource;
 use crate::filter;
 use crate::launch::Launcher;
-use crate::library::Game;
+use crate::library::{self, Game};
 use crate::settings::write_whole;
 use crate::web;
 
@@ -36,7 +36,8 @@ impl Launcher {
             (Some(fill(&image)), CoverSource::Steam)
         } else {
             let exe = Path::new(&game.exe);
-            (title_art(exe).or_else(|| icon(exe)).map(|image| compose(&image)), CoverSource::Composed)
+            let found = if game.is_android() { android_icon(&game.android) } else { title_art(exe).or_else(|| icon(exe)) };
+            (found.map(|image| compose(&image)), CoverSource::Composed)
         };
         let folder = self.art(&game.slug);
         fs::remove_dir_all(&folder).ok();
@@ -131,6 +132,12 @@ fn title_art(exe: &Path) -> Option<DynamicImage> {
         found.extend(files);
     }
     found.iter().filter_map(|f| image::open(f).ok()).find(|i| i.width() >= 640 && i.width() > i.height())
+}
+
+/// The icon Waydroid keeps for its apps' entries in the desktop's menu.
+fn android_icon(package: &str) -> Option<DynamicImage> {
+    let data = library::xdg("XDG_DATA_HOME", &std::env::home_dir()?, ".local/share");
+    image::open(data.join(format!("waydroid/data/icons/{package}.png"))).ok()
 }
 
 fn icon(exe: &Path) -> Option<DynamicImage> {

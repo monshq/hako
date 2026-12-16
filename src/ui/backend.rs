@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 
 use crate::add::{Looked, Proposal};
+use crate::alas::Doing;
 use crate::desktop;
 use crate::discover::Model;
 use crate::folders;
@@ -22,11 +23,14 @@ use crate::proton::{self, Step};
 use crate::settings::{Agent, GameFolder, Settings, write_whole};
 use crate::startup::Starts;
 use crate::uninstall::Plan;
+use crate::waydroid::{Meter, Status, Waydroid};
 
 /// How often to look for games started or closed outside this app.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
 /// The same while a game starts, when the moment it shows up matters.
 const WATCH_STARTING: Duration = Duration::from_millis(400);
+/// How often to look at Waydroid and ALAS, also while a game starts.
+const ANDROID_EVERY: Duration = Duration::from_secs(2);
 /// How often a download shows how far it is.
 const PROGRESS_EVERY: Duration = Duration::from_millis(150);
 /// How long sizes count as current while the games stay the same.
@@ -37,6 +41,8 @@ pub enum Event {
     Loaded(Result<Library, String>),
     /// `ready` are the running games that also have shown up on screen.
     Running { running: BTreeSet<String>, ready: BTreeSet<String> },
+    /// How Waydroid does, or `None` while it's stopped, and the ALAS of each game that has one.
+    Android { waydroid: Option<Status>, alas: HashMap<String, Doing> },
     Exited { slug: String, exit: Exit },
     Played(HashMap<String, Played>),
     /// How many seconds games take to start, for those that were started before.
@@ -109,7 +115,8 @@ impl Backend {
         let reports = Reports { events, waker };
         let (watcher, orders) = channel();
         let to_window = reports.clone();
-        thread::spawn(move || watch(&orders, &to_window));
+        let waydroid = launcher.waydroid.clone();
+        thread::spawn(move || watch(&orders, &to_window, &waydroid));
         let backend = Backend { launcher, runner, reports, events: received, watcher, measured: Arc::default() };
         backend.reload();
         backend
@@ -143,7 +150,7 @@ impl Backend {
             if measured.as_ref().is_some_and(|m| m.games == these && m.at.elapsed() < SIZES_LAST) {
                 return;
             }
-            let size = |g: &Game| Some((g.slug.clone(), folders::size(&folders::home(g, &game_folders))?));
+            let size = |g: &Game| if g.is_android() { None } else { Some((g.slug.clone(), folders::size(&folders::home(g, &game_folders))?)) };
             let sizes: HashMap<String, u64> = games.iter().filter_map(size).collect();
             let saved = serde_json::to_vec(&sizes).map(|json| write_whole(&sizes_file, &json));
             drop(saved); // Only for the order at the next start.
@@ -269,7 +276,8 @@ impl Backend {
 
     /// Remembers how long a start took, unless it's only when the wait for the game was given up.
     pub fn started(&self, slug: &str, seconds: f64) {
-        if seconds < Readiness::GIVE_UP.as_secs_f64() {
+        // Less than a second is no start: an Android game was open already.
+        if (1.0..Readiness::GIVE_UP.as_secs_f64()).contains(&seconds) {
             // Without it there's no progress bar the next time, and nothing else is wrong.
             let starts = Starts::new(&self.launcher.dirs.data);
             starts.record(slug, seconds).ok();
@@ -286,7 +294,8 @@ impl Backend {
     }
 }
 
-fn watch(orders: &Receiver<Watch>, reports: &Reports) {
+fn watch(orders: &Receiver<Watch>, reports: &Reports, waydroid: &Waydroid) {
+    let (mut meter, mut looked, mut android) = (Meter::default(), None::<Instant>, None);
     let (mut games, mut last) = (Vec::new(), (BTreeSet::new(), BTreeSet::new()));
     let mut readiness = Readiness::default();
     let mut hurry_until = Instant::now();
@@ -305,6 +314,17 @@ fn watch(orders: &Receiver<Watch>, reports: &Reports) {
         if seen != last {
             last.clone_from(&seen);
             reports.send(Event::Running { running: seen.0, ready: seen.1 });
+        }
+        if games.iter().any(Game::is_android) && looked.is_none_or(|at| at.elapsed() >= ANDROID_EVERY) {
+            looked = Some(Instant::now());
+            let alas: HashMap<_, _> = games.iter().filter_map(|g| Some((g.slug.clone(), g.alas()?.doing()))).collect();
+            let seen = Some((waydroid.status(&mut meter), alas));
+            if seen != android {
+                android.clone_from(&seen);
+                if let Some((waydroid, alas)) = seen {
+                    reports.send(Event::Android { waydroid, alas });
+                }
+            }
         }
     }
 }

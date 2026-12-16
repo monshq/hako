@@ -18,7 +18,7 @@ use crate::desktop;
 use crate::discover::Model;
 use crate::filter::Category;
 use crate::folders;
-use crate::launch::{is_native, window_id};
+use crate::launch::{uses_wine, window_id};
 use crate::library::Game;
 use crate::proton::Step;
 use crate::playtime::{self, Records};
@@ -713,7 +713,7 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
     let categories = input(&page.categories, "Categories").placeholder("General");
     let categories = categories.on_edit(|s: &mut State| &mut s.page().categories).build(k);
     fields = fields.child(Field::new().label("Categories").suffix("Separated by commas").control(categories).build(k));
-    if page.cards.len() > 1 {
+    if page.cards.len() > 1 && !game.is_android() {
         let labels: Vec<&str> = page.cards.iter().map(|card| cards::label(card)).collect();
         let gpu = SegmentedControl::new(&labels, page.cards.iter().position(|card| *card == page.gpu))
             .key("gpu")
@@ -726,7 +726,7 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
             .build(k);
         fields = fields.child(field("Graphics card", row().child(gpu)));
     }
-    if !is_native(game) {
+    if uses_wine(game) {
         let mut options = vec![NEWEST.to_owned()];
         options.extend(page.protons.iter().cloned());
         let current = if page.proton.is_empty() { NEWEST } else { &page.proton };
@@ -746,9 +746,11 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
         let appid = Field::new().label("Steam app id").suffix("Brings fixes and the cover for this game along").control(appid.build(k));
         fields = fields.child(appid.build(k));
     }
-    let saves_input = input(&page.saves, "Save folder").placeholder("Unknown").on_edit(|s: &mut State| &mut s.page().saves);
-    let saves = Field::new().label("Save folder").suffix("Like %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game");
-    fields = fields.child(saves.control(saves_input.build(k)).build(k));
+    if !game.is_android() {
+        let saves_input = input(&page.saves, "Save folder").placeholder("Unknown").on_edit(|s: &mut State| &mut s.page().saves);
+        let saves = Field::new().label("Save folder").suffix("Like %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game");
+        fields = fields.child(saves.control(saves_input.build(k)).build(k));
+    }
 
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
     let history = match playtime::duration(played.seconds).as_str() {
@@ -852,8 +854,10 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
     }).build(k));
     let log = slug();
     tools = tools.child(button("Log").on_press(move |s: &mut State| s.open_log(&log)).build(k));
-    let folder = slug();
-    tools = tools.child(button("Show in file manager").on_press(move |s: &mut State, tx: &mut Tx| s.show_folder(&folder, tx)).build(k));
+    if !game.is_android() {
+        let folder = slug();
+        tools = tools.child(button("Show in file manager").on_press(move |s: &mut State, tx: &mut Tx| s.show_folder(&folder, tx)).build(k));
+    }
     let config = slug();
     tools = tools.child(button("Open config file").on_press(move |s: &mut State, tx: &mut Tx| {
         let file = s.backend.as_ref().map(|b| b.launcher().dirs.paths.configs.join(format!("{config}.conf")));
@@ -861,11 +865,11 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
             s.done("Opening the config".into(), Err(e.to_string()));
         }
     }).build(k));
-    if !is_native(game) {
+    if uses_wine(game) {
         let cfg = slug();
         tools = tools.child(button("Wine settings").on_press(move |s: &mut State| s.in_prefix("Wine settings", "winecfg", &cfg)).build(k));
     }
-    if running {
+    if running && !game.is_android() {
         let ce = slug();
         tools = tools.child(button("Cheat Engine").on_press(move |s: &mut State| {
             let slug = ce.clone();

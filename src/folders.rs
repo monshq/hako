@@ -79,7 +79,8 @@ pub fn games_in(dir: &Path) -> Vec<Found> {
     split(dir, DEPTH).into_iter().map(|game| Found { title: title_of(&game), dir: game }).collect()
 }
 
-/// The folder that holds a registered game and nothing of another one.
+/// The folder that holds a registered game and nothing of another one. Android games are in
+/// Waydroid's own storage, out of reach.
 pub fn home(game: &Game, game_folders: &[GameFolder]) -> PathBuf {
     let exe = Path::new(&game.exe);
     let parent = exe.parent().unwrap_or(Path::new("/"));

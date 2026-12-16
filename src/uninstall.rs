@@ -55,6 +55,9 @@ impl Launcher {
 
     /// The folder of the game alone, and the one around it if that can go as well.
     fn removable(&self, game: &Game, library: &Library) -> Result<(PathBuf, Option<PathBuf>), String> {
+        if game.is_android() {
+            return Err("Android games are uninstalled in Android itself.".into());
+        }
         if !Path::new(&game.exe).is_file() {
             return Err(format!("{} isn't there. If it's on a drive that isn't mounted, it stays there.", game.exe));
         }

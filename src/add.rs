@@ -420,7 +420,7 @@ mod tests {
             let at = |name: &str| dir.path().join(name);
             let paths = Paths { configs: at("configs"), cache: at("cache") };
             let dirs = Dirs { paths, data: at("data"), config: at("config") };
-            let launcher = Launcher { dirs, settings: Settings::default(), protons: at("protons"), cards: Vec::new(), online: false };
+            let launcher = Launcher { dirs, settings: Settings::default(), protons: at("protons"), cards: Vec::new(), online: false, waydroid: Default::default() };
             Setup { dir, launcher }
         }
 

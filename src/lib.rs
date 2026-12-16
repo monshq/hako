@@ -4,6 +4,7 @@
 //! commands beside it.
 
 pub mod add;
+pub mod alas;
 pub mod art;
 pub mod cards;
 pub mod cli;
@@ -23,4 +24,5 @@ pub mod startup;
 pub mod trash;
 pub mod ui;
 pub mod uninstall;
+pub mod waydroid;
 pub mod web;

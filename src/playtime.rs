@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +117,8 @@ impl Records {
             records: self.clone(),
             session,
             // Stands still while the computer sleeps, as playing does.
-            began: Instant::now(),
+            began: Some(Instant::now()),
+            before: Duration::ZERO,
         };
         recorder.save()?;
         Ok(recorder)
@@ -139,13 +140,27 @@ pub struct Recorder {
     records: Records,
     file: PathBuf,
     session: Session,
-    began: Instant,
+    /// Since when it counts, unless it's paused, and what it had counted before that.
+    began: Option<Instant>,
+    before: Duration,
 }
 
 impl Recorder {
+    /// Counts from now on, or doesn't.
+    pub fn count(&mut self, counts: bool) {
+        if counts != self.began.is_some() {
+            self.before = self.counted();
+            self.began = counts.then(Instant::now);
+        }
+    }
+
+    fn counted(&self) -> Duration {
+        self.before + self.began.map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
     /// Call this now and then while the game runs.
     pub fn beat(&mut self) -> io::Result<()> {
-        self.session.seconds = self.began.elapsed().as_secs();
+        self.session.seconds = self.counted().as_secs();
         self.save()
     }
 
@@ -157,7 +172,7 @@ impl Recorder {
     }
 
     pub fn finish(mut self) -> io::Result<()> {
-        self.session.seconds = self.began.elapsed().as_secs();
+        self.session.seconds = self.counted().as_secs();
         self.records.file(Session { pid: None, ..self.session })?;
         fs::remove_file(&self.file)
     }
@@ -241,7 +256,7 @@ mod tests {
         assert_eq!(records.totals()["moss"], Played { seconds: 157, last: Some(3000) });
 
         let mut recorder = records.start("moss").unwrap();
-        recorder.began -= std::time::Duration::from_secs(60);
+        recorder.before = Duration::from_secs(60);
         recorder.beat().unwrap();
         assert_eq!(records.totals()["moss"].seconds, 217);
         recorder.finish().unwrap();
@@ -250,11 +265,25 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_session_stands_still() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = Records::new(dir.path()).start("moss").unwrap();
+        recorder.count(false);
+        let counted = recorder.counted();
+        std::thread::sleep(Duration::from_millis(20));
+        recorder.count(false);
+        assert_eq!(recorder.counted(), counted);
+        recorder.count(true);
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(recorder.counted() > counted);
+    }
+
+    #[test]
     fn a_session_cut_short_is_recovered_once() {
         let dir = tempfile::tempdir().unwrap();
         let records = Records::new(dir.path());
         let mut recorder = records.start("moss").unwrap();
-        recorder.began -= std::time::Duration::from_secs(90);
+        recorder.before = Duration::from_secs(90);
         recorder.beat().unwrap();
         // This process doesn't have the slug among its arguments, so it counts as gone.
         records.recover().unwrap();

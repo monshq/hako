@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+use crate::alas::Alas;
+
 /// Where wingame keeps its files, resolved as `wingame` itself does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -57,6 +59,20 @@ pub struct Game {
     pub custom_cover: String,
     /// The portrait cover `wingame sync` made, if there is one.
     pub cover: Option<Cover>,
+    /// `ANDROID=`: the package of an Android app, which runs in Waydroid instead of `exe`, or empty.
+    pub android: String,
+    /// `ALAS=`: the folder of AzurLaneAutoScript, which then starts along with the game, or empty.
+    pub alas: String,
+}
+
+impl Game {
+    pub fn is_android(&self) -> bool {
+        !self.android.is_empty()
+    }
+
+    pub fn alas(&self) -> Option<Alas> {
+        (!self.alas.is_empty()).then(|| Alas::new(&self.alas))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,9 +113,9 @@ for __f in "$1"/*.conf; do
     __err=$(
         exec 2>&1 >/dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' ARGS=() CATEGORIES=()
         source "$__f" 3>&-
-        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" "$SAVES" \
+        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" "$SAVES" "$ANDROID" "$ALAS" \
             "${#ARGS[@]}" "${ARGS[@]}" "${#CATEGORIES[@]}" "${CATEGORIES[@]}" >&3
     )
     __status=$?
@@ -153,6 +169,8 @@ fn parse(out: &[u8]) -> Option<Library> {
                     gpu: fields.next()?,
                     custom_cover: fields.next()?,
                     saves: fields.next()?,
+                    android: fields.next()?,
+                    alas: fields.next()?,
                     args: array(&mut fields)?,
                     categories: array(&mut fields)?.into_iter().filter(|c| !c.is_empty()).collect(),
                     cover: None,
