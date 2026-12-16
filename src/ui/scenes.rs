@@ -75,7 +75,12 @@ fn load(s: &mut State) {
     s.played = Records::new(&dirs.data).totals();
     s.settings = dirs.settings();
     match library::load(&dirs.paths) {
-        Ok(library) => s.set_library(library),
+        Ok(library) => {
+            // The made-up games have no folders to measure.
+            let size = |slug: &String| slug.bytes().fold(7_u64, |h, b| h * 31 % 90_000_049 + u64::from(b)) * 900;
+            s.sizes = library.games.iter().map(|g| (g.slug.clone(), size(&g.slug))).collect();
+            s.set_library(library);
+        }
         Err(e) => s.load = Load::Failed(e.to_string()),
     }
     for (_, image) in s.covers.values() {

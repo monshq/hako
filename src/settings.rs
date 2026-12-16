@@ -15,6 +15,7 @@ pub enum Sort {
     Name,
     Recent,
     MostPlayed,
+    Size,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

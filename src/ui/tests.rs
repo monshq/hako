@@ -246,6 +246,20 @@ fn sorting_by_playtime_is_remembered_and_gives_way_to_a_search() {
 }
 
 #[test]
+fn sorting_by_size_puts_the_largest_first_and_unknown_ones_last() {
+    let mut w = Window::open();
+    w.rt.update(|s, tx| {
+        s.sort_by(Sort::Size, tx);
+        s.handle(Event::Sized([("kitefall".to_owned(), 5_000_000_000), ("rookwood".into(), 70_000_000_000)].into()));
+    });
+    w.rt.frame(1.0 / 60.0);
+    let s = &w.rt.state;
+    let top: Vec<&str> = s.visible.iter().take(3).map(|&i| s.library.games[i].slug.as_str()).collect();
+    assert_eq!(top, ["rookwood", "kitefall", "ashen-orchard"]);
+    assert_eq!(w.selected(), "ashen-orchard", "the selection stays with its game");
+}
+
+#[test]
 fn the_game_page_opens_by_key_and_keeps_typing_to_itself() {
     let mut w = Window::open();
     w.rt.key(KeyEvent { key: Key::Command('e'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });

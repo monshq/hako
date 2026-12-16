@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use rune::Waker;
 
 use crate::desktop;
+use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
@@ -20,6 +22,8 @@ use crate::settings::Settings;
 const WATCH_EVERY: Duration = Duration::from_secs(3);
 /// The same while a game starts, when the moment it shows up matters.
 const WATCH_STARTING: Duration = Duration::from_millis(400);
+/// How long sizes count as current while the games stay the same.
+const SIZES_LAST: Duration = Duration::from_secs(600);
 
 #[derive(Debug)]
 pub enum Event {
@@ -28,6 +32,8 @@ pub enum Event {
     Running { running: BTreeSet<String>, ready: BTreeSet<String> },
     Exited { slug: String, exit: Exit },
     Played(HashMap<String, Played>),
+    /// How many bytes the games' folders hold, without the games that aren't there.
+    Sized(HashMap<String, u64>),
     /// A background job ended, with what to tell about it.
     Done { job: String, result: Result<String, String> },
 }
@@ -38,6 +44,13 @@ pub struct Backend {
     reports: Reports,
     events: Receiver<Event>,
     watcher: Sender<Watch>,
+    measured: Arc<Mutex<Option<Measured>>>,
+}
+
+/// What was measured last, and when, so that coming back to the window doesn't do it all again.
+struct Measured {
+    games: Vec<(String, String)>,
+    at: Instant,
 }
 
 enum Watch {
@@ -70,23 +83,35 @@ impl Backend {
         let (watcher, orders) = channel();
         let to_window = reports.clone();
         thread::spawn(move || watch(&orders, &to_window));
-        let backend = Backend { launcher, runner, reports, events: received, watcher };
+        let backend = Backend { launcher, runner, reports, events: received, watcher, measured: Arc::default() };
         backend.reload();
         backend
     }
 
     pub fn reload(&self) {
         let (dirs, reports, watcher) = (self.launcher.dirs.clone(), self.reports.clone(), self.watcher.clone());
+        let (measured, game_folders) = (self.measured.clone(), self.launcher.settings.game_folders.clone());
         thread::spawn(move || {
             let paths = &dirs.paths;
             let library = library::load(paths).map_err(|e| format!("{}: {e}", paths.configs.display()));
             if let Ok(library) = &library {
                 watcher.send(Watch::Games(library.games.clone())).ok();
             }
+            let games = library.as_ref().map(|l| l.games.clone()).unwrap_or_default();
             reports.send(Event::Loaded(library));
             let records = Records::new(&dirs.data);
             records.recover().ok(); // It's only housekeeping; the next try may work.
             reports.send(Event::Played(records.totals()));
+            // Comes last, since it can take some seconds. Holding the lock keeps reloads from
+            // measuring the same at the same time.
+            let mut measured = measured.lock().unwrap_or_else(PoisonError::into_inner);
+            let these: Vec<_> = games.iter().map(|g| (g.slug.clone(), g.exe.clone())).collect();
+            if measured.as_ref().is_some_and(|m| m.games == these && m.at.elapsed() < SIZES_LAST) {
+                return;
+            }
+            let size = |g: &Game| Some((g.slug.clone(), folders::size(&folders::home(g, &game_folders))?));
+            reports.send(Event::Sized(games.iter().filter_map(size).collect()));
+            *measured = Some(Measured { games: these, at: Instant::now() });
         });
     }
 

@@ -64,6 +64,8 @@ pub struct State {
     panel: Option<Panel>,
     settings: Settings,
     played: HashMap<String, Played>,
+    /// Bytes on disk, for the games that are there.
+    sizes: HashMap<String, u64>,
     /// Background jobs that run, by what they're about.
     jobs: BTreeSet<String>,
     log_text: AnsiLog,
@@ -140,6 +142,7 @@ impl State {
             panel: None,
             settings: Settings::default(),
             played: HashMap::new(),
+            sizes: HashMap::new(),
             jobs: BTreeSet::new(),
             log_text: AnsiLog::new(),
             frozen: false,
@@ -220,10 +223,20 @@ impl State {
                 Sort::Name => {}
                 Sort::Recent => self.visible.sort_by_key(|&i| std::cmp::Reverse(of(i).last)),
                 Sort::MostPlayed => self.visible.sort_by_key(|&i| std::cmp::Reverse(of(i).seconds)),
+                Sort::Size => self.visible.sort_by_key(|&i| std::cmp::Reverse(self.sizes.get(&games[i].slug))),
             }
         }
         self.selected = self.selected.min(self.visible.len().saturating_sub(1));
         self.load_covers();
+    }
+
+    /// Puts the grid in order again after what it's sorted by changed, with the same game selected.
+    fn resort(&mut self) {
+        let selected = self.selected_game().map(|g| g.slug.clone());
+        self.refilter();
+        if let Some(slug) = selected {
+            self.select_slug(&slug);
+        }
     }
 
     /// Starts decoding covers of games in the grid; decoding happens off the UI thread.
@@ -440,11 +453,12 @@ impl State {
             Event::Played(played) if played == self.played => return false,
             Event::Played(played) => {
                 self.played = played;
-                let selected = self.selected_game().map(|g| g.slug.clone());
-                self.refilter();
-                if let Some(slug) = selected {
-                    self.select_slug(&slug);
-                }
+                self.resort();
+            }
+            Event::Sized(sizes) if sizes == self.sizes => return false,
+            Event::Sized(sizes) => {
+                self.sizes = sizes;
+                self.resort();
             }
             Event::Done { job, result } => self.done(job, result),
         }

@@ -8,6 +8,7 @@ use rune_kit::{
 
 use super::{effects, panels, Load, LogWindow, Notice, State};
 use crate::filter::Category;
+use crate::folders;
 use crate::library::Game;
 use crate::playtime;
 use crate::settings::Sort;
@@ -157,7 +158,7 @@ fn categories(s: &State, width: f32, k: &Kit) -> El {
     if width < 640.0 {
         return bar;
     }
-    const ORDERS: [(Sort, &str); 3] = [(Sort::Name, "A–Z"), (Sort::Recent, "Recent"), (Sort::MostPlayed, "Most played")];
+    const ORDERS: [(Sort, &str); 4] = [(Sort::Name, "A–Z"), (Sort::Recent, "Recent"), (Sort::MostPlayed, "Most played"), (Sort::Size, "Size")];
     let current = ORDERS.iter().position(|(sort, _)| *sort == s.settings.sort);
     bar.child(
         SegmentedControl::new(&ORDERS.map(|(_, label)| label), current)
@@ -248,9 +249,12 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     // Its own element, so it can grow while a launch lifts the cover inside.
     let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
-    let mut history = vec![playtime::duration(played.seconds)];
-    history.extend(played.last.filter(|_| played.seconds >= 60).map(playtime::ago));
-    let history = history.join(" · ");
+    let mut facts: Vec<String> = s.sizes.get(&game.slug).copied().map(folders::readable).into_iter().collect();
+    if played.seconds >= 60 {
+        facts.push(playtime::duration(played.seconds));
+        facts.extend(played.last.map(playtime::ago));
+    }
+    let facts = facts.join(" · ");
     let (select, launch, edit) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
     col()
         .key(format!("game-{}", game.slug))
@@ -282,7 +286,7 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
                 .color(if selected { k.c.text_base } else { k.c.text_muted }),
         )
         .child(
-            text(history).w_full().mt(-10.0).truncate().align(Align::Center).font(k.ty.small).color(k.c.text_faint),
+            text(facts).w_full().mt(-10.0).truncate().align(Align::Center).font(k.ty.small).color(k.c.text_faint),
         )
 }
 

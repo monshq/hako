@@ -9,10 +9,11 @@ use rune_kit::{
 
 use super::State;
 use super::view::COVER_RATIO;
-use crate::add::{Added, New};
+use crate::add::Added;
 use crate::cards;
 use crate::curate::Change;
 use crate::desktop;
+use crate::folders;
 use crate::launch::{Launcher, is_native, window_id};
 use crate::library::Game;
 use crate::playtime::{self, Records};
@@ -122,14 +123,18 @@ pub(super) fn add_folder(_: &mut State, tx: &mut Tx) {
         let Some(dir) = chosen(s, answer) else { return };
         s.job("Adding the game", move |launcher| {
             let known = crate::library::load(&launcher.dirs.paths).map(|l| l.games).unwrap_or_default();
-            match launcher.add(&New { dir, ..New::default() }, &known)? {
-                Added::Known(slug) => Ok(format!("It's here already, as {}", launcher.game(&slug)?.name)),
-                Added::New(slug) => {
-                    let game = launcher.game(&slug)?;
-                    launcher.make_cover(&game)?;
-                    Ok(format!("Added {}", game.name))
+            let (mut added, mut here) = (Vec::new(), Vec::new());
+            for game in launcher.add_all(&dir, None, &known)? {
+                match game {
+                    Added::Known(slug) => here.push(launcher.game(&slug)?.name),
+                    Added::New(slug) => {
+                        let game = launcher.game(&slug)?;
+                        launcher.make_cover(&game)?;
+                        added.push(game.name);
+                    }
                 }
             }
+            Ok(if added.is_empty() { format!("It's here already, as {}", here.join(", ")) } else { format!("Added {}", added.join(", ")) })
         });
     });
 }
@@ -263,7 +268,7 @@ fn workspaces(s: &State, desk: &Desk, k: &Kit) -> El {
 }
 
 fn library_section(s: &State, k: &Kit) -> El {
-    let mut section = section(k, "Games").child(note(k, "Each folder inside these counts as a game."));
+    let mut section = section(k, "Games").child(note(k, "Each folder inside these counts as a game, or as a series if it has several games in folders of their own."));
     for (i, folder) in s.settings.game_folders.iter().enumerate() {
         let path = folder.path.display().to_string();
         let shown = folder.category.as_ref().map_or(path.clone(), |c| format!("{path}  ({c})"));
@@ -367,6 +372,10 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
     let history = match playtime::duration(played.seconds).as_str() {
         "" => "Not played yet".to_owned(),
         time => format!("Played {time}{}", played.last.map(|l| format!(", last {}", playtime::ago(l))).unwrap_or_default()),
+    };
+    let history = match s.sizes.get(&game.slug) {
+        Some(size) => format!("{history}. {} on disk", folders::readable(*size)),
+        None => history,
     };
     let wide = size.0 >= 640.0;
     let mut side = col().gap(12.0).child(note(k, &history));
