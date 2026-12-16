@@ -180,6 +180,7 @@ pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
 fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
     let Ok(entries) = fs::read_dir(proc) else { return Vec::new() };
     let android: Vec<&Game> = games.iter().filter(|g| g.is_android()).collect();
+    let apps: BTreeSet<String> = if android.is_empty() { BTreeSet::new() } else { programs(proc) };
     let about = |dir: fs::DirEntry| {
         let pid = dir.file_name().to_str()?.parse().ok()?;
         if !android.is_empty() {
@@ -187,7 +188,8 @@ fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
             // `hako run <slug>`, or a script that stands in for it.
             let runs = |g: &&&Game| args.iter().skip(1).take(3).collect::<Vec<_>>().windows(2).any(|a| a[0] == "run" && *a[1] == g.slug);
             if let Some(game) = android.iter().find(runs) {
-                return Some((pid, game.slug.clone(), Stage::Launcher));
+                let stage = if apps.contains(&game.android) { Stage::Game } else { Stage::Launcher };
+                return Some((pid, game.slug.clone(), stage));
             }
         }
         // Processes of other users, and ones that just ended, can't be read.
@@ -199,6 +201,12 @@ fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
         Some((pid, slug, stage?))
     };
     entries.flatten().filter_map(about).collect()
+}
+
+/// What every process calls itself, which for Android apps is their package.
+fn programs(proc: &Path) -> BTreeSet<String> {
+    let pids = fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    pids.filter_map(|pid| waydroid::arguments(proc, pid).into_iter().next()).collect()
 }
 
 /// The slug in a process's environment, and whether it's marked as a native game.
@@ -277,6 +285,8 @@ impl Readiness {
                 p.process.get_or_insert(now);
             }
             let shown = || match (windows, games.iter().find(|g| g.slug == *slug)) {
+                // Its window may be one for all of Android, which says nothing about the game.
+                (Some(_), Some(game)) if game.is_android() && *stage != Stage::Game => false,
                 (Some(ids), Some(game)) => ids.iter().any(|id| owns_window(game, id)),
                 _ => false,
             };
@@ -332,7 +342,12 @@ mod tests {
         process(9, &["hako", "run", "azure"]);
         assert!(running(&games, proc.path()).is_empty());
         process(10, &["/bin/hako", "run", "azur"]);
-        assert_eq!(running(&games, proc.path()), [("azur".to_owned(), Stage::Launcher)].into());
+        assert_eq!(running(&games, proc.path()), [("azur".to_owned(), Stage::Game)].into());
+        let (window, now) = (["Waydroid".to_owned()], Instant::now());
+        let ready = |running: &_| Readiness::default().update(&games, running, Some(&window), now).len();
+        assert_eq!(ready(&running(&games, proc.path())), 1);
+        fs::remove_dir_all(proc.path().join("7")).unwrap();
+        assert_eq!(ready(&running(&games, proc.path())), 0, "Android is there, but not the game");
         assert_eq!(pids(&games[0], proc.path()), [10]);
     }
 

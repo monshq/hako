@@ -153,27 +153,35 @@ impl Waydroid {
         Ok(())
     }
 
-    /// Opens an app's window, starting Waydroid first if need be.
+    /// Opens an app's window, starting Waydroid first if need be, and waits until the app is there.
     ///
     /// While Android starts, it runs some apps in the background before their files can be reached.
     /// Such an app finds nothing of what it downloaded and wants to download it all again, so it's ended first.
     pub fn open(&self, package: &str, log: &File, asked: &dyn Fn() -> bool) -> Result<(), Stopped> {
-        let paused = self.is_up() && self.is_paused();
-        let fresh = !self.has_process(package);
-        if paused {
-            // Nothing but this wakes it for good, and only then does adb answer.
-            self.launch(package, log)?;
-        } else {
-            self.start(log, asked)?;
+        if self.is_up() && self.is_paused() {
+            // Woken from a long pause, Android may restart itself and lose the app, or hang.
+            self.stop().map_err(Stopped::Failed)?;
         }
+        self.start(log, asked)?;
         self.wait(60, "Android's network", asked, || self.connect())?;
-        if paused && fresh {
-            return Ok(());
-        }
-        self.wait(60, "Android's storage", asked, || self.shell(&["ls", "/sdcard/Android/data"]))?;
+        self.wait(60, "Android's storage", asked, || self.shell(&["ls", "/sdcard/Android/data"]).is_some())?;
         std::thread::sleep(self.settle * 3);
         self.close(package);
-        self.launch(package, log)
+        // A window isn't enough: without one for each app, it shows Android's home screen just as well.
+        for _ in 0..4 {
+            self.launch(package, log)?;
+            match self.wait(15, "the app", asked, || self.is_in_front(package)) {
+                Err(Stopped::Failed(_)) => {}
+                done => return done,
+            }
+        }
+        Err(Stopped::Failed("Android didn't open the app".into()))
+    }
+
+    fn is_in_front(&self, package: &str) -> bool {
+        let activities = self.shell(&["dumpsys", "activity", "activities"]).unwrap_or_default();
+        let app = format!(" {package}/");
+        activities.lines().any(|l| l.contains("ResumedActivity") && l.contains(&app))
     }
 
     fn serial(&self) -> Option<String> {
@@ -192,13 +200,14 @@ impl Waydroid {
         self.serial().is_some_and(|serial| self.adb(&["connect", &serial]).is_some_and(|said| said.contains("connected to")))
     }
 
-    fn shell(&self, command: &[&str]) -> bool {
-        self.serial().is_some_and(|serial| self.adb(&[&["-s", &serial, "shell"], command].concat()).is_some())
+    fn shell(&self, command: &[&str]) -> Option<String> {
+        let serial = self.serial()?;
+        self.adb(&[&["-s", &serial, "shell"], command].concat())
     }
 
     /// Ends an app, if Android is awake to do it.
     pub fn close(&self, package: &str) -> bool {
-        !self.is_paused() && self.shell(&["am", "force-stop", package])
+        !self.is_paused() && self.shell(&["am", "force-stop", package]).is_some()
     }
 
     /// Stops Waydroid and everything in it.
@@ -306,6 +315,7 @@ pub(crate) mod testing {
         script(&at("adb"), &format!(
             r#"cd "{here}"; echo "adb $*" >>calls
             [[ $* == *force-stop* ]] && rm -rf proc/60
+            [[ $* == *activities && -e proc/60 ]] && echo "  topResumedActivity=ActivityRecord{{1 u0 $(tr -d '\0' <proc/60/cmdline)/.Main t2}}"
             [[ $1 == connect ]] && echo "connected to $2"; exit 0"#));
         Waydroid { waydroid: at("waydroid").into(), adb: at("adb").into(), proc: at("proc"), cgroup: at("cgroup"), settle: Duration::from_millis(20) }
     }
@@ -313,7 +323,7 @@ pub(crate) mod testing {
     /// What it was asked to do, without the questions.
     pub fn calls(dir: &Path) -> Vec<String> {
         let calls = fs::read_to_string(dir.join("calls")).unwrap_or_default();
-        let question = |c: &str| ["waydroid prop", "waydroid status", "adb connect"].iter().any(|q| c.starts_with(q));
+        let question = |c: &str| ["waydroid prop", "waydroid status", "adb connect", "dumpsys"].iter().any(|q| c.contains(q));
         calls.lines().filter(|c| !question(c)).map(|c| c.replace("adb -s 192.168.240.112:5555 shell ", "adb ")).collect()
     }
 }
@@ -343,22 +353,28 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_android_is_woken_before_adb_is_asked_for_anything() {
+    fn a_paused_android_starts_again_instead_of_waking_up() {
         let dir = tempfile::tempdir().unwrap();
         let w = fake(dir.path());
         w.ask(&["session", "start"]);
-        let pause = || {
-            fs::write(dir.path().join("cgroup/cgroup.freeze"), "1").unwrap();
-            fs::remove_file(dir.path().join("calls")).unwrap();
-        };
-        pause();
+        fs::write(dir.path().join("cgroup/cgroup.freeze"), "1").unwrap();
         w.open(APP, &log(dir.path()), &|| false).unwrap();
-        assert_eq!(calls(dir.path()), ["waydroid app launch com.example.Moss"]);
-        // One that was there before may be the early one that can't reach its files.
-        pause();
+        let calls = calls(dir.path());
+        assert_eq!(calls[..3], ["waydroid session start", "waydroid session stop", "waydroid session start"]);
+        assert!(w.is_in_front(APP) && !w.is_in_front("com.example"));
+    }
+
+    #[test]
+    fn an_app_that_got_lost_is_launched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = fake(dir.path());
+        // The first time nothing comes of it.
+        let script = dir.path().join("waydroid");
+        let body = fs::read_to_string(&script).unwrap().replace("\"app launch\")", "\"app launch\") [ -e once ] || { touch once; exit; };");
+        testing::script(&script, &body);
+        let w = Waydroid { settle: Duration::from_millis(10), ..w };
         w.open(APP, &log(dir.path()), &|| false).unwrap();
-        assert_eq!(calls(dir.path()).len(), 4);
-        assert!(calls(dir.path())[0].starts_with("waydroid app launch"));
+        assert_eq!(calls(dir.path()).iter().filter(|c| c.starts_with("waydroid app launch")).count(), 2);
     }
 
     #[test]

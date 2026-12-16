@@ -605,21 +605,23 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
 }
 
 #[test]
-fn the_android_category_tells_about_waydroid() {
+fn waydroid_shows_above_the_games_once_there_are_android_ones() {
     let mut w = Window::open();
     assert!(w.rt.find("android").is_none());
     w.rt.update(|s, _| scenes::android(s));
     w.rt.frame(1.0 / 60.0);
-    assert!(w.rt.find("restart-waydroid").is_some() && w.rt.find("switch-alas").is_some() && w.rt.find("alas").is_some());
+    assert!(w.rt.find("restart-waydroid").is_some() && w.rt.find("stop-alas").is_some() && w.rt.find("alas").is_some());
     // Nothing to restart once it's stopped; ALAS is still there to tell about.
     let alas = HashMap::from([("harbor-lights".to_owned(), Doing::NeedsYou { since: "08:05".into() })]);
     assert!(w.rt.state.handle(Event::Android { waydroid: None, alas: alas.clone() }));
     w.rt.update(|_, _| ());
     w.rt.frame(1.0 / 60.0);
-    assert!(w.rt.find("restart-waydroid").is_none() && w.rt.find("switch-alas").is_some());
+    assert!(w.rt.find("restart-waydroid").is_none() && w.rt.find("stop-alas").is_none() && w.rt.find("open-alas").is_some());
     w.rt.update(|s, tx| {
         s.category = Category::General;
         s.filter_changed(tx);
     });
-    assert!(!w.rt.state.handle(Event::Android { waydroid: Some(Status::default()), alas }), "nobody sees it");
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.find("waydroid").is_some(), "whatever the category");
+    assert!(w.rt.state.handle(Event::Android { waydroid: Some(Status::default()), alas }));
 }

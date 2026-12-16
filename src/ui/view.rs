@@ -377,7 +377,7 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let menu = Menu::new("game-menu").label("Game").open(true).at(at.x, at.y).item(play).on_close(|s: &mut State| s.menu = None);
     let menu = match s.alas.get(slug) {
         Some(doing) if doing.plays() => menu.item(item("Stop ALAS", |s, slug, _| s.stop_alas(slug))),
-        Some(_) => menu.item(item("Start ALAS", |s, slug, _| s.start_alas(slug)).disabled(!s.is_running(slug))),
+        Some(_) => menu.item(item("Open ALAS", |s, slug, _| s.open_alas(slug))),
         None => menu,
     };
     if s.popup.is_some() {

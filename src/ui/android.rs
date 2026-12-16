@@ -1,4 +1,4 @@
-//! What shows above the games of a category with Android ones in it: how Waydroid does, and ALAS.
+//! What shows above the games as soon as one of them is an Android one: how Waydroid does, and ALAS.
 
 use rune::{El, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
@@ -6,7 +6,6 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Kit};
 use super::State;
 use super::view::{PAD, RADIUS};
 use crate::alas::{Alas, Doing};
-use crate::filter::Category;
 use crate::folders;
 use crate::library::Game;
 use crate::waydroid::{self, Status};
@@ -16,9 +15,7 @@ const STOPPING: &str = "Stopping Waydroid";
 
 impl State {
     pub(super) fn shows_android(&self) -> bool {
-        // Not in "All", which has room for games only.
-        let here = |g: &Game| g.is_android() && self.category.contains(g);
-        self.category != Category::All && self.library.games.iter().any(here)
+        self.library.games.iter().any(Game::is_android)
     }
 
     fn with_alas(&mut self, job: &str, slug: &str, work: fn(&Alas) -> Result<(), String>) {
@@ -27,8 +24,8 @@ impl State {
         }
     }
 
-    pub(super) fn start_alas(&mut self, slug: &str) {
-        self.with_alas("Starting ALAS", slug, Alas::start);
+    pub(super) fn open_alas(&mut self, slug: &str) {
+        self.with_alas("Opening ALAS", slug, Alas::open);
     }
 
     pub(super) fn stop_alas(&mut self, slug: &str) {
@@ -72,24 +69,18 @@ pub(super) fn section(s: &State, width: f32, k: &Kit) -> Option<El> {
             .child(button("Stop").disabled(busy).on_press(|s: &mut State| s.stop_waydroid()).build(k).key("stop-waydroid"))
     });
     let mut lines = col().w_full().gap(6.0).child(line("Waydroid", word, variant, &about, buttons, k).key("waydroid"));
-    for game in s.library.games.iter().filter(|g| s.category.contains(g)) {
+    for game in &s.library.games {
         let Some(doing) = s.alas.get(&game.slug) else { continue };
         let (word, variant) = match doing {
             Doing::Nothing => ("Stopped", BadgeVariant::Neutral),
             Doing::NeedsYou { .. } => ("Needs you", BadgeVariant::Danger),
             _ => ("Running", BadgeVariant::Success),
         };
-        let about = if *doing == Doing::Nothing { format!("Starts with {}", game.name) } else { doing.long() };
-        let slug = game.slug.clone();
-        let switch = if doing.plays() {
-            button("Stop").on_press(move |s: &mut State| s.stop_alas(&slug))
-        } else {
-            button("Start").disabled(!s.is_running(&slug)).on_press(move |s: &mut State| s.start_alas(&slug))
-        };
-        let slug = game.slug.clone();
-        let open = button("Open").on_press(move |s: &mut State| s.with_alas("Opening ALAS", &slug, Alas::open));
-        let buttons = row().gap(4.0).child(open.build(k).key("open-alas")).child(switch.build(k).key("switch-alas"));
-        lines = lines.child(line("ALAS", word, variant, &about, Some(buttons), k).key(format!("alas-{}", game.slug)));
+        let (open, stop) = (game.slug.clone(), game.slug.clone());
+        let open = button("Open").on_press(move |s: &mut State| s.open_alas(&open)).build(k).key("open-alas");
+        let stop = button("Stop").on_press(move |s: &mut State| s.stop_alas(&stop)).build(k).key("stop-alas");
+        let buttons = row().gap(4.0).child(open).children(doing.plays().then_some(stop));
+        lines = lines.child(line("ALAS", word, variant, &doing.long(), Some(buttons), k).key(format!("alas-{}", game.slug)));
     }
     let card = lines.max_w(width - 2.0 * PAD).px(14.0).py(8.0).radius(RADIUS).fill(k.c.bg_base.alpha(0.5)).border(1.0, k.c.border_base);
     Some(row().key("android").w_full().px(PAD).pt(12.0).child(card))

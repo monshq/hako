@@ -288,14 +288,15 @@ impl Launcher {
         result
     }
 
-    /// Opens the game with its ALAS, and stays until both are done.
+    /// Opens the game with the page of its ALAS, and stays until both are done.
     fn android_session(&self, game: &Game, mut log: &File, mark: &Path, recorder: &mut Option<Recorder>, show: fn(Alas, File)) -> Result<(), Stopped> {
         let asked = || mark.exists();
         let desktop = desktop::current();
         let windows = || desktop.as_ref().and_then(|d| d.windows()).unwrap_or_default();
         let has_window = || match &desktop {
-            Some(_) => windows().iter().any(|w| process::owns_window(game, &w.app_id)),
-            None => self.waydroid.has_process(&game.android),
+            // The window may be one for all of Android, which stays without the game.
+            Some(_) if !windows().iter().any(|w| process::owns_window(game, &w.app_id)) => false,
+            _ => self.waydroid.has_process(&game.android),
         };
         if let Some(recorder) = recorder {
             recorder.count(false);
@@ -306,7 +307,7 @@ impl Launcher {
         let alas = game.alas();
         if let Some(alas) = &alas {
             let showing = windows().iter().any(|w| crate::alas::is_window(&w.app_id));
-            match (alas.start(), log.try_clone()) {
+            match (alas.serve(), log.try_clone()) {
                 // The game can do without.
                 (Err(e), _) => drop(writeln!(log, "ALAS: {e}")),
                 (Ok(()), Ok(log)) if !showing => show(alas.clone(), log),
@@ -626,7 +627,7 @@ mod tests {
         let log = File::create(s.dir.path().join("log")).unwrap();
         std::thread::scope(|scope| {
             let session = scope.spawn(|| launcher.android_session(&game, &log, &mark, &mut None, |_, _| ()));
-            crate::alas::testing::wait(|| alas.doing().plays());
+            crate::alas::testing::play(&alas);
             assert!(launcher.waydroid.has_process("com.example.Azur") && !session.is_finished());
             launcher.mark("azur", "").unwrap();
             assert_eq!(session.join().unwrap(), Err(Stopped::Asked));

@@ -69,10 +69,13 @@ CATEGORIES=("Android")
 Launching one starts Waydroid if need be, waits until Android can reach the app's files, and opens its
 window. `waydroid prop set persist.waydroid.multi_windows true` gives each app a window of its own.
 Stopping it stops Waydroid too, unless another app is open in it. With `ALAS=`,
-[AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) starts playing along with the game and
-stops with it; its instance has to be the one called `alas`. What it plays doesn't count as playtime.
+the page of [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) opens along with the game;
+playing starts with the button there, and all of it stops with the game. Its instance has to be the one
+called `alas`. What it plays doesn't count as playtime.
 
-Above the games of a category with Android ones is how Waydroid does and what ALAS is doing, with
+A paused Waydroid is restarted before that: Android doesn't always survive waking up.
+
+Once there's an Android game, how Waydroid does and what ALAS is doing shows above the games, with
 buttons to restart and stop them. `hako restart <slug>` restarts Waydroid and then the game.
 
 ## Uninstalling

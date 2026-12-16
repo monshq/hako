@@ -1,8 +1,8 @@
 //! AzurLaneAutoScript (ALAS), which plays Azur Lane by itself. It's a web page with a process
 //! behind it; the one that plays is another, and exists only while it does.
 //!
-//! It has no interface for other programs. `--run` starts playing along with the page, its own stop button
-//! kills the process that plays, and what it's doing is in its log.
+//! It has no interface for other programs: playing starts with a button on the page, which stops it
+//! by killing the process that plays. What it's doing is in its log.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -54,7 +54,7 @@ impl Doing {
 
     pub fn long(&self) -> String {
         match self {
-            Doing::Nothing => "Not running".into(),
+            Doing::Nothing => "Not playing; its page has the button to start it".into(),
             Doing::Task(None) => "Running".into(),
             Doing::Task(Some(task)) => format!("Doing {task}"),
             Doing::Waiting { task, until } => format!("Waiting for {task} at {until}"),
@@ -123,19 +123,18 @@ impl Alas {
         config.lines().find_map(|l| l.trim().strip_prefix("WebuiPort:")?.trim().parse().ok()).unwrap_or(PORT)
     }
 
-    /// Has it play. Its page starts again for that if it's there already, since it can't be told otherwise.
-    pub fn start(&self) -> Result<(), String> {
-        if self.player().is_some() {
+    /// Starts its page, if it isn't there. Playing starts with a button on it.
+    pub fn serve(&self) -> Result<(), String> {
+        if !self.pids().is_empty() {
             return Ok(());
         }
         let python = self.python();
         if !python.is_file() {
             return Err(format!("{} isn't there", python.display()));
         }
-        self.quit()?;
         // It keeps logs of its own, with the same in them.
         let mut command = Command::new("setsid");
-        command.arg("-f").arg(python).args(["gui.py", "--run", INSTANCE]).current_dir(&self.dir);
+        command.arg("-f").arg(python).arg("gui.py").current_dir(&self.dir);
         // What's meant for the game is none of its business.
         command.env_remove("SDL_APP_ID").env_remove("WINEPREFIX");
         let status = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("setsid: {e}"))?;
@@ -168,13 +167,14 @@ impl Alas {
         }
     }
 
-    /// Opens its page, as a window of its own if there's a browser for that.
+    /// Opens its page, as a window of its own if there's a browser for that. Starts it if need be.
     pub fn open(&self) -> Result<(), String> {
+        self.serve()?;
         let port = self.port();
         let began = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if self.pids().is_empty() || began.elapsed() > Duration::from_secs(60) {
-                return Err("ALAS isn't running".into());
+            if began.elapsed() > Duration::from_secs(60) {
+                return Err("its page didn't come up".into());
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -248,10 +248,16 @@ pub(crate) mod testing {
         for sub in [".venv/bin", "log", "config"] {
             fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        // Keeps the name it's called by, and opens its log only when it's to play.
+        // Keeps the name it's called by, and plays once there's a file for it.
         std::os::unix::fs::symlink("/bin/sh", dir.join(".venv/bin/python")).unwrap();
-        fs::write(dir.join("gui.py"), "[ \"$1\" = --run ] && exec 3>>\"$PWD/log/2026-01-02_$2.txt\"\nwhile :; do sleep 0.1; done\n").unwrap();
+        fs::write(dir.join("gui.py"), "while :; do [ -e play ] && exec 3>>\"$PWD/log/2026-01-02_alas.txt\"; sleep 0.1; done\n").unwrap();
         Alas::new(dir.to_str().unwrap())
+    }
+
+    /// Presses the button on its page.
+    pub fn play(alas: &Alas) {
+        fs::write(alas.dir.join("play"), "").unwrap();
+        wait(|| alas.doing().plays());
     }
 
     pub fn wait(done: impl Fn() -> bool) {
@@ -265,7 +271,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{fake, wait};
+    use super::testing::{fake, play, wait};
     use super::*;
 
     #[test]
@@ -291,12 +297,15 @@ mod tests {
         let log = alas.dir.join("log/2026-01-02_alas.txt");
         fs::write(&log, "2026-01-02 08:15:14.227 | CRITICAL | Request human takeover\n").unwrap();
         assert!(matches!(alas.doing(), Doing::NeedsYou { .. }));
-        alas.start().unwrap();
-        wait(|| alas.doing() == Doing::Task(None)); // Not what the run before ended with.
+        alas.serve().unwrap();
+        wait(|| !alas.pids().is_empty());
+        assert!(!alas.doing().plays(), "only its page starts");
+        play(&alas);
+        assert_eq!(alas.doing(), Doing::Task(None), "not what the run before ended with");
         let first = || alas.pids().into_iter().min();
         let before = first();
-        alas.start().unwrap();
-        assert_eq!(first(), before, "left alone while it plays");
+        alas.serve().unwrap();
+        assert_eq!(first(), before, "left alone while it's there");
         alas.stop().unwrap();
         wait(|| alas.player().is_none());
         alas.quit().unwrap();
