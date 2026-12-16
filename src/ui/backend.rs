@@ -20,6 +20,7 @@ use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
 use crate::proton::{self, Step};
 use crate::settings::{Agent, GameFolder, Settings, write_whole};
+use crate::startup::Starts;
 use crate::uninstall::Plan;
 
 /// How often to look for games started or closed outside this app.
@@ -256,6 +257,19 @@ impl Backend {
             watcher.send(Watch::Now).ok();
             reports.send(Event::Played(Records::new(&data).totals()));
         });
+    }
+
+    /// How many seconds the game most likely takes to start.
+    pub fn expected_start(&self, slug: &str) -> Option<f64> {
+        Starts::new(&self.launcher.dirs.data).expected(slug)
+    }
+
+    /// Remembers how long a start took, unless it's only when the wait for the game was given up.
+    pub fn started(&self, slug: &str, seconds: f64) {
+        if seconds < Readiness::GIVE_UP.as_secs_f64() {
+            // Without it there's no progress bar the next time, and nothing else is wrong.
+            Starts::new(&self.launcher.dirs.data).record(slug, seconds).ok();
+        }
     }
 
     pub fn runner(&self) -> &Runner {

@@ -42,6 +42,15 @@ pub(super) const SCENES: &[Scene] = &[
             activity.ready = Some(2.5);
         }
     }),
+    // Two thirds into a start of the usual length.
+    ("starting", |s| {
+        load(s);
+        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
+        s.track_activity(&Default::default());
+        for activity in s.activity.values_mut() {
+            (activity.started, activity.expected) = (Some(-20.0), Some(30.0));
+        }
+    }),
     ("failed", failed),
     ("failed-log", |s| {
         failed(s);

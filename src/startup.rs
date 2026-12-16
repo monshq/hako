@@ -1,0 +1,99 @@
+//! How long each game took to start the last few times, to tell how far along the next start is.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::settings::write_whole;
+
+/// How many starts are kept per game: enough to outvote an odd one, few enough to follow a change.
+const KEPT: usize = 5;
+/// A bar follows the clock up to here, and then slows down so that it never arrives too early.
+const STEADY: f64 = 0.9;
+
+/// The file with the seconds each game took, newest last.
+pub struct Starts(PathBuf);
+
+impl Starts {
+    pub fn new(data: &Path) -> Starts {
+        Starts(data.join("starts.json"))
+    }
+
+    fn read(&self) -> BTreeMap<String, Vec<f64>> {
+        fs::read(&self.0).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    /// How many seconds the game most likely takes. `None` before its first start.
+    pub fn expected(&self, slug: &str) -> Option<f64> {
+        let mut took = self.read().remove(slug)?;
+        took.sort_by(f64::total_cmp);
+        took.get(took.len() / 2).copied().filter(|&seconds| seconds > 0.0)
+    }
+
+    pub fn record(&self, slug: &str, seconds: f64) -> io::Result<()> {
+        let mut all = self.read();
+        let took = all.entry(slug.to_owned()).or_default();
+        took.push((seconds * 10.0).round() / 10.0);
+        took.drain(..took.len().saturating_sub(KEPT));
+        if let Some(dir) = self.0.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        write_whole(&self.0, &serde_json::to_vec(&all)?)
+    }
+}
+
+/// How far along a start is, from 0 to just under 1.
+pub fn progress(elapsed: f64, expected: f64) -> f64 {
+    let part = (elapsed / expected).max(0.0);
+    let rest = 1.0 - STEADY;
+    if part < STEADY { part } else { 1.0 - rest * (-(part - STEADY) / rest).exp() }
+}
+
+/// What's left of a start, in steps that don't flicker by.
+pub fn remaining(elapsed: f64, expected: f64) -> String {
+    let left = expected - elapsed;
+    if left <= 1.0 {
+        return "Any moment now".into();
+    }
+    let step = if left > 10.0 { 5.0 } else { 1.0 };
+    format!("About {} s left", (left / step).ceil() * step)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_middle_of_the_last_starts_is_expected() {
+        let dir = tempfile::tempdir().unwrap();
+        let starts = Starts::new(&dir.path().join("data"));
+        assert_eq!(starts.expected("moss"), None);
+        starts.record("moss", 20.0).unwrap();
+        assert_eq!(starts.expected("moss"), Some(20.0));
+        for seconds in [90.0, 21.04, 19.0] {
+            starts.record("moss", seconds).unwrap();
+        }
+        assert_eq!(starts.expected("moss"), Some(21.0), "one slow start doesn't count for much");
+        for _ in 0..KEPT {
+            starts.record("moss", 5.0).unwrap();
+        }
+        assert_eq!(starts.read()["moss"], [5.0; KEPT], "old ones are forgotten");
+        assert_eq!(starts.expected("other"), None);
+    }
+
+    #[test]
+    fn progress_keeps_moving_but_never_arrives() {
+        assert_eq!(progress(5.0, 20.0), 0.25);
+        let late: Vec<f64> = [18.0, 20.0, 25.0, 30.0].map(|t| progress(t, 20.0)).into();
+        assert!(late.is_sorted() && late[0] < late[1] && late[3] < 1.0, "{late:?}");
+        assert!((progress(18.001, 20.0) - progress(17.999, 20.0)).abs() < 0.001, "no jump");
+    }
+
+    #[test]
+    fn what_is_left_is_told_roughly() {
+        assert_eq!(remaining(0.0, 32.0), "About 35 s left");
+        assert_eq!(remaining(25.5, 32.0), "About 7 s left");
+        assert_eq!(remaining(40.0, 32.0), "Any moment now");
+    }
+}

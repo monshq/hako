@@ -243,7 +243,7 @@ impl Readiness {
     /// it, as when a launcher opens the real game under another name.
     const WINDOW_GRACE: Duration = Duration::from_secs(20);
     /// Nothing counts as starting for longer than this.
-    const GIVE_UP: Duration = Duration::from_secs(120);
+    pub const GIVE_UP: Duration = Duration::from_secs(120);
 
     /// Whether some game hasn't shown up yet, so it's worth looking often and at windows.
     pub fn waiting(&self) -> bool {

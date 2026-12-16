@@ -13,6 +13,7 @@ use crate::folders;
 use crate::library::Game;
 use crate::playtime;
 use crate::settings::Sort;
+use crate::startup;
 
 pub(super) const GRID: &str = "grid";
 pub(super) const SEARCH: &str = "search";
@@ -48,6 +49,8 @@ const LIFT: &[Beat] = &[
     Beat::new(0.12).scale(1.06).translate(0.0, -4.0).easing(Easing::EASE_OUT),
     Beat::new(0.42).easing(Easing::EASE_IN_OUT),
 ];
+/// The bar of a starting game glides from one step to the next.
+const PROGRESS_MOTION: Spring = Spring::new(0.3, 0.0);
 const LIFT_LASTS: f64 = 0.42;
 
 pub(super) fn row_key(row: usize) -> String {
@@ -232,6 +235,8 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     };
     let activity = s.activity.get(&game.slug);
     let starting = activity.is_some_and(|a| a.ready.is_none());
+    // How long it has been starting, and how long that should take.
+    let start = activity.filter(|_| starting).and_then(|a| Some((s.now - a.started?, a.expected?)));
     let status = if starting {
         Some(Badge::new("Starting").variant(BadgeVariant::Accent))
     } else if running {
@@ -255,6 +260,10 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     if let Some(badge) = status {
         cover = cover.child(el().pin(Some(8.0), Some(8.0), None, None).child(badge.build(k)));
     }
+    if let Some((elapsed, expected)) = start {
+        let part = startup::progress(elapsed, expected) as f32;
+        cover = cover.child(progress_bar(part, width, k));
+    }
     // Its own element, so it can grow while a launch lifts the cover inside.
     let cover = el().scale(if selected { SELECTED_SCALE } else { 1.0 }).scale_motion(RING_MOTION).child(cover);
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
@@ -263,7 +272,10 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         facts.push(playtime::duration(played.seconds));
         facts.extend(played.last.map(playtime::ago));
     }
-    let facts = facts.join(" · ");
+    let facts = match start {
+        Some((elapsed, expected)) => startup::remaining(elapsed, expected),
+        None => facts.join(" · "),
+    };
     let (select, launch, menu) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
     let cell = col()
         .key(format!("game-{}", game.slug))
@@ -304,6 +316,23 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     } else {
         cell.on_double_press(move |s: &mut State| s.launch(&launch))
     }
+}
+
+/// How far a game's start is, along the bottom of its cover.
+fn progress_bar(part: f32, width: f32, k: &Kit) -> El {
+    const INSET: f32 = 10.0;
+    const HEIGHT: f32 = 6.0;
+    let full = width - 2.0 * INSET;
+    let done = el().key("done").h(HEIGHT).w((full * part).max(HEIGHT)).radius(HEIGHT / 2.0).fill(Color::WHITE).frame_motion(PROGRESS_MOTION);
+    el().key("progress")
+        .role("progressbar")
+        .label("Starting")
+        .range_value(f64::from(part), 0.0, 1.0)
+        .pin(None, None, Some(INSET), Some(INSET))
+        .size(full, HEIGHT)
+        .radius(HEIGHT / 2.0)
+        .fill(k.c.bg_base.alpha(0.7))
+        .child(done)
 }
 
 /// What a right click on a game offers.

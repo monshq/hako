@@ -577,3 +577,29 @@ fn escape_closes_the_launcher_even_with_a_search() {
     assert!(is_open(&w.rt.state) && w.rt.state.search.text.is_empty());
     assert_eq!(w.rt.state.visible.len(), 23);
 }
+
+#[test]
+fn a_start_shows_its_progress_from_the_second_time_on() {
+    let mut w = launcher();
+    let start = |w: &mut Window, seconds: f64| {
+        // Launched on the state alone: no game needs to run for this.
+        w.rt.update(|s, _| {
+            s.launched.insert("kitefall".into());
+            s.track_activity(&BTreeSet::new());
+        });
+        w.rt.frame_after_gap(seconds);
+        w.rt.frame(1.0 / 60.0);
+    };
+    start(&mut w, 10.0);
+    assert!(w.rt.find("progress").is_none(), "nothing to go by yet");
+    w.rt.update(|s, _| {
+        let kitefall = || BTreeSet::from(["kitefall".to_owned()]);
+        s.running = kitefall();
+        s.track_activity(&kitefall());
+        s.exited("kitefall".into(), Exit::Closed);
+    });
+    let expected = w.rt.state.backend.as_ref().unwrap().expected_start("kitefall").unwrap();
+    assert!((9.5..11.0).contains(&expected), "{expected}");
+    start(&mut w, 5.0);
+    assert!(w.rt.find("progress").is_some());
+}

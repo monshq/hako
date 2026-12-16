@@ -28,7 +28,7 @@ just uninstall             # games and settings stay
 | --- | --- |
 | `~/.config/wingame/*.conf` | the games |
 | `~/.config/hako/settings.json` | the settings |
-| `~/.local/share/hako` | playtime, chosen covers, the first version of each changed config |
+| `~/.local/share/hako` | playtime, how long games take to start, chosen covers, the first version of each changed config |
 | `~/.cache/wingame` | covers and logs |
 | `~/Games/prefixes/<slug>` | a Wine prefix per game (`prefixes` in the settings file) |
 
@@ -113,7 +113,8 @@ a terminal, also show as running; that comes from `/proc`, checked every 3 secon
 
 A launched cover crackles with electricity while Proton gets ready, and glows once the game's window
 is open (asked from niri; without a window to match, 20 seconds after the game's process appears, and
-at the latest after two minutes).
+at the latest after two minutes). How long that took is remembered, so from the second time on a bar on
+the cover shows how far along it is, going by the middle one of the last five starts.
 
 ## The launcher
 
@@ -176,7 +177,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/discover.rs` has the LLM check new games; `saves.rs`, `uninstall.rs` and `trash.rs` do what they're called.
 - `src/launch.rs` runs and stops games; `process.rs` is the window's side of that: starting
   `hako run`, seeing which games run, reading logs.
-- `src/playtime.rs`, `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
+- `src/playtime.rs`, `startup.rs` (how long starts take), `settings.rs`, `art.rs` (covers), `proton.rs` (GE-Proton builds) and
   `desktop.rs` (workspaces) do what they're called.
 - `src/filter.rs` decides what the grid shows: the category and the search.
 - `src/cli.rs` is the commands, and `src/llm.md` what an LLM is told.

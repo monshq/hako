@@ -19,6 +19,7 @@ pub mod process;
 pub mod proton;
 pub mod saves;
 pub mod settings;
+pub mod startup;
 pub mod trash;
 pub mod ui;
 pub mod uninstall;

@@ -68,6 +68,8 @@ pub struct State {
     log: Option<LogWindow>,
     /// When to look for new lines in an open log.
     log_due: f64,
+    /// When to move the progress of starting games on.
+    progress_due: f64,
     panel: Option<Panel>,
     /// New games to look over, once no other dialog is in the way.
     found: Option<Review>,
@@ -123,6 +125,8 @@ struct Activity {
     started: Option<f64>,
     /// When it showed up on screen.
     ready: Option<f64>,
+    /// How many seconds it should take from one to the other, going by the last times.
+    expected: Option<f64>,
 }
 
 /// How long the selection rests before the backdrop follows, so it doesn't flicker through every
@@ -144,6 +148,9 @@ struct Notice {
     /// When it goes away by itself, on the window's clock.
     until: Option<f64>,
 }
+
+/// How often the bar of a starting game moves, in seconds; motion fills the time between.
+const PROGRESS_EVERY: f64 = 0.2;
 
 /// How long good news stays.
 const NEWS_LASTS: f64 = 6.0;
@@ -182,6 +189,7 @@ impl State {
             notices: Vec::new(),
             log: None,
             log_due: 0.0,
+            progress_due: 0.0,
             panel: None,
             found: None,
             settings: Settings::default(),
@@ -221,12 +229,18 @@ impl State {
         let (launched, running, now) = (&self.launched, &self.running, self.now);
         self.activity.retain(|slug, _| launched.contains(slug) || running.contains(slug));
         for slug in launched {
-            self.activity.entry(slug.clone()).or_insert(Activity { started: Some(now), ready: None });
+            self.activity.entry(slug.clone()).or_insert_with(|| {
+                let expected = self.backend.as_ref().and_then(|b| b.expected_start(slug));
+                Activity { started: Some(now), ready: None, expected }
+            });
         }
         for slug in running {
-            let a = self.activity.entry(slug.clone()).or_insert(Activity { started: None, ready: Some(now) });
-            if ready.contains(slug) {
-                a.ready.get_or_insert(now);
+            let a = self.activity.entry(slug.clone()).or_insert(Activity { ready: Some(now), ..Activity::default() });
+            if ready.contains(slug) && a.ready.is_none() {
+                a.ready = Some(now);
+                if let Some((backend, started)) = self.backend.as_ref().zip(a.started) {
+                    backend.started(slug, now - started);
+                }
             }
         }
     }
@@ -584,6 +598,20 @@ impl State {
         self.notices.len() != before
     }
 
+    /// Moves the bars of starting games on, while anyone can see them.
+    fn follow_starts(&mut self, tx: &mut Tx) -> bool {
+        let hidden = self.popup.as_ref().is_some_and(|p| !p.open);
+        if hidden || !self.activity.values().any(|a| a.ready.is_none() && a.expected.is_some()) {
+            return false;
+        }
+        let wait = self.progress_due - self.now;
+        if wait <= 0.0 {
+            self.progress_due = self.now + PROGRESS_EVERY;
+        }
+        tx.wake_after(Duration::from_secs_f64(if wait > 0.0 { wait } else { PROGRESS_EVERY }));
+        wait <= 0.0
+    }
+
     /// Reads an open log again every second while its game runs.
     fn follow_log(&mut self, tx: &mut Tx) -> bool {
         let Some(slug) = self.log.as_ref().and_then(|l| l.slug.clone()) else { return false };
@@ -617,6 +645,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.update_backdrop(tx);
     changed |= s.clear_old_news(tx);
     changed |= s.follow_log(tx);
+    changed |= s.follow_starts(tx);
     if changed && !snap {
         tx.animated(); // What no input caused snaps otherwise.
     }
