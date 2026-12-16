@@ -5,6 +5,7 @@ mod backend;
 mod effects;
 mod panels;
 mod scenes;
+mod spinner;
 mod view;
 
 use std::cell::Cell;

@@ -2,10 +2,11 @@
 
 use rune::{Align, Beat, Color, Cx, Easing, El, GrowthSpec, ScrollSpec, Sequence, Spring, SurfaceFit, TextStyle, Tx, col, el, icon, oklch, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, Menu, MenuItem, ScrollBar, SegmentedControl, Spinner, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, Menu, MenuItem, ScrollBar, SegmentedControl, TextInput,
     Toast, ToastRegion,
 };
 
+use super::spinner::spinner;
 use super::{effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
 use crate::filter::Category;
 use crate::folders;
@@ -65,7 +66,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     // Keyed, since it would lose its scroll position when the backdrop before it comes or goes.
     let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, width, &k)).child(match &s.load {
-        Load::Loading => message(&k, Some(Spinner::new().build(&k)), "Loading games…", "", None),
+        Load::Loading => message(&k, Some(spinner(&k)), "Loading games…", "", None),
         Load::Failed(error) => {
             let retry = Button::new("Try again").on_press(|s: &mut State| s.reload()).build(&k);
             message(&k, None, "Couldn't load your games", error, Some(retry))
@@ -398,7 +399,7 @@ fn notices(s: &State, k: &Kit) -> El {
     let proton = (s.proton.runs() && !in_settings).then(|| "Installing GE-Proton".to_owned());
     let jobs = s.jobs.iter().filter(|job| !in_settings || *job != panels::LOOKING);
     let working = jobs.chain(&proton).map(|job| {
-        Toast::new(format!("job-{job}"), format!("{job}…")).lead(Spinner::new().build(k)).build(k)
+        Toast::new(format!("job-{job}"), format!("{job}…")).lead(spinner(k)).build(k)
     });
     working.chain(s.notices.iter().map(|n| notice(n, s.library.get(&n.slug).is_some(), k))).fold(ToastRegion::new(), ToastRegion::toast).build(k)
 }

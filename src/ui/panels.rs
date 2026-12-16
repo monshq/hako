@@ -4,10 +4,11 @@ use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, Field, Kit, Progress, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
+    Button, ButtonVariant, Callout, Checkbox, Combobox, ComboboxOption, ComboboxState, Dialog, Field, Kit, Progress, RadioGroup, RadioItem, SegmentedControl, Select, Switch, TextInput,
 };
 
 use super::{Notice, ProtonUpdate, State};
+use super::spinner::spinner;
 use super::view::{COVER_RATIO, STAGE};
 use super::backend::Place;
 use crate::add::Proposal;
@@ -645,7 +646,7 @@ fn llm_section(s: &State, desk: &Desk, k: &Kit, menus: &mut Vec<El>) -> El {
     let refresh = Button::new("Refresh").variant(ButtonVariant::Neutral).disabled(asking).on_press(|s: &mut State| s.list_models(true));
     let mut line = row().w_full().gap(8.0).center_y().child(models).child(refresh.build(k).key("refresh-models"));
     if asking {
-        line = line.child(Spinner::new().build(k));
+        line = line.child(spinner(k));
     }
     let section = section.child(Field::new().label("Model").control(line).build(k));
     match listed.and_then(|m| m.trouble.as_ref()) {
@@ -656,7 +657,7 @@ fn llm_section(s: &State, desk: &Desk, k: &Kit, menus: &mut Vec<El>) -> El {
 
 /// What's going on, where a button was.
 fn working(k: &Kit, words: &str) -> El {
-    row().gap(12.0).center_y().child(Spinner::new().build(k)).child(text(words).font(k.ty.ui).color(k.c.text_base))
+    row().gap(12.0).center_y().child(spinner(k)).child(text(words).font(k.ty.ui).color(k.c.text_base))
 }
 
 fn proton_section(s: &State, k: &Kit) -> El {
@@ -781,7 +782,7 @@ fn uninstall(u: &Uninstall, game: &Game, size: (f32, f32), k: &Kit, layer: &mut 
     let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.panel = None);
     footer = footer.child(cancel.build(k).key("cancel"));
     match &u.plan {
-        None => body = body.child(Spinner::new().build(k)).child(note(k, "Looking at its files…")),
+        None => body = body.child(spinner(k)).child(note(k, "Looking at its files…")),
         Some(Err(problem)) => body = body.child(Callout::danger().title(problem).build(k)),
         Some(Ok(plan)) => {
             match (&plan.files, &plan.around) {
