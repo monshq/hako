@@ -4,7 +4,7 @@
 //! drive the animation; [`Effects`] paints the slots as part of the window's frame.
 
 use rune::compose::{Compositor, Frame};
-use rune::{El, effect};
+use rune::{El, Runtime, effect};
 use rune_fx::{
     ElectricParams, Fx, FxFrame, FxLayer, FxOptions, FxRenderer, FxSlot, GlowParams, PulseParams, PulseStyle, Rgb,
     Shape, rgb,
@@ -57,7 +57,7 @@ impl Compositor<State> for Effects {
     }
 
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        let (now, reduced) = (f.rt.t as f32, f.rt.reduced_motion());
+        let (now, reduced) = (clock(f.rt), f.rt.reduced_motion());
         let (mut layers, mut placed) = (Vec::new(), Vec::new());
         // Which layers each slot draws, by the slot's place in the frame.
         let mut slots = Vec::new();
@@ -102,6 +102,12 @@ impl Compositor<State> for Effects {
             }
         });
     }
+}
+
+/// The clock that `Activity` is stamped with. Not `Runtime::t`: that one stands still while the window
+/// rests, and would still be before the launch long after it.
+pub(super) fn clock(rt: &Runtime<State>) -> f32 {
+    rt.clock() as f32
 }
 
 /// `since` is the time since the game showed up (NaN when it hasn't).

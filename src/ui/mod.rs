@@ -82,7 +82,7 @@ struct Activity {
 
 /// How long the selection rests before the backdrop follows, so it doesn't flicker through every
 /// cover while an arrow key is held.
-const BACKDROP_REST: f64 = 0.12;
+const BACKDROP_REST: f64 = 0.6;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Load {

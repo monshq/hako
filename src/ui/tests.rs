@@ -277,3 +277,18 @@ fn news_about_jobs_comes_and_goes_but_failures_stay() {
     }
     assert_eq!(titles(&w.rt.state), ["Bad failed".to_owned()].into());
 }
+
+#[test]
+fn effects_keep_the_time_of_launches_however_long_the_window_rested() {
+    let mut w = Window::open();
+    w.rt.frame_after_gap(600.0);
+    w.rt.frame(1.0 / 60.0);
+    w.rt.update(|s, _| {
+        s.running.insert("kitefall".into());
+        s.track_activity(&["kitefall".to_owned()].into());
+    });
+    w.rt.frame(1.0 / 60.0);
+    let ready = w.rt.state.activity["kitefall"].ready.unwrap() as f32;
+    let since = effects::clock(&w.rt) - ready;
+    assert!((0.0..1.0).contains(&since), "{since}");
+}

@@ -34,6 +34,9 @@ const SELECTED_SCALE: f32 = 1.05;
 const RING_MOTION: Spring = Spring::new(0.16, 0.0);
 const REFLOW_MOTION: Spring = Spring::new(0.24, 0.0);
 
+/// One backdrop giving way to the next: slow enough to go unnoticed.
+const BACKDROP_MOTION: Spring = Spring::new(1.6, 0.0);
+
 /// A launched cover comes forward for a moment.
 const LIFT: &[Beat] = &[
     Beat::new(0.0),
@@ -84,7 +87,7 @@ fn backdrop(s: &State, k: &Kit) -> Option<El> {
     let picture = fill()
         .key(format!("backdrop-{slug}"))
         .pixels_fit(image.pixels(), SurfaceFit::Fill)
-        .transition_motion(Spring::new(0.4, 0.0), Spring::new(0.4, 0.0));
+        .transition_motion(BACKDROP_MOTION, BACKDROP_MOTION);
     let shade = fill().gradient(k.c.bg_base.alpha(0.62), k.c.bg_base.alpha(0.9));
     Some(fill().key("backdrop").a11y_hidden().child(picture).child(shade))
 }
