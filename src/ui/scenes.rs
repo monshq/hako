@@ -6,6 +6,7 @@ use crate::filter::Category;
 use crate::library;
 use crate::playtime::Records;
 use crate::settings::Dirs;
+use crate::uninstall::{Place, Plan};
 
 type Scene = (&'static str, fn(&mut State));
 
@@ -53,6 +54,18 @@ pub(super) const SCENES: &[Scene] = &[
         if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
             s.open_game(&slug);
         }
+    }),
+    ("uninstall", |s| {
+        load(s);
+        let Some(slug) = s.selected_game().map(|g| g.slug.clone()) else { return };
+        s.open_uninstall(&slug);
+        let place = |dir: &str, size| Place { dir: dir.into(), size };
+        let plan = Plan {
+            files: Ok(place("/games/Ashen Orchard/Season 1/ashen-orchard-1.2-pc", 14_000_000_000)),
+            around: Some(place("/games/Ashen Orchard", 21_000_000_000)),
+            prefix: Some(place("/prefixes/ashen-orchard", 310_000_000)),
+        };
+        s.planned(&slug, Ok(plan));
     }),
     ("menu", |s| {
         load(s);

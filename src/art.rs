@@ -19,7 +19,7 @@ const WIDTH: u32 = 528;
 const HEIGHT: u32 = 704;
 
 impl Launcher {
-    fn art(&self, slug: &str) -> PathBuf {
+    pub(crate) fn art(&self, slug: &str) -> PathBuf {
         self.dirs.paths.cache.join("art").join(slug)
     }
 

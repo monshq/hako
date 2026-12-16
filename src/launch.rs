@@ -254,7 +254,7 @@ fn config_environment(config: &Path) -> Result<Environment, String> {
     const SCRIPT: &str = r#"
         exec 3>&1 >/dev/null </dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ARGS=() CATEGORIES=()
         source "$1" 3>&-
         env -0 >&3
     "#;
@@ -316,19 +316,19 @@ impl Placer<'_> {
     }
 }
 
+/// A launcher on folders of its own, for tests here and elsewhere.
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
     use crate::library::Paths;
-    use std::sync::{Arc, Mutex};
 
-    struct Setup {
-        dir: tempfile::TempDir,
-        launcher: Launcher,
+    pub struct Setup {
+        pub dir: tempfile::TempDir,
+        pub launcher: Launcher,
     }
 
     impl Setup {
-        fn new() -> Setup {
+        pub fn new() -> Setup {
             let dir = tempfile::tempdir().unwrap();
             let at = |name: &str| dir.path().join(name);
             let paths = Paths { configs: at("configs"), cache: at("cache") };
@@ -341,12 +341,19 @@ mod tests {
         }
 
         /// Adds a game with `lines` in its config; `{dir}` stands for the test's folder.
-        fn game(&self, slug: &str, lines: &str) -> Game {
+        pub fn game(&self, slug: &str, lines: &str) -> Game {
             let lines = lines.replace("{dir}", self.dir.path().to_str().unwrap());
             fs::write(self.launcher.dirs.paths.configs.join(format!("{slug}.conf")), lines).unwrap();
             self.launcher.game(slug).unwrap()
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Setup;
+    use super::*;
+    use std::sync::{Arc, Mutex};
 
     fn var(env: &Environment, name: &str) -> Option<String> {
         env.get(&OsString::from(name)).map(|v| v.to_string_lossy().into_owned())

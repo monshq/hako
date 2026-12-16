@@ -88,6 +88,7 @@ pub fn describe(game: &Game) -> Value {
         "exe": game.exe,
         "appid": game.appid,
         "categories": game.categories,
+        "saves": game.saves,
         "cover": {
             "file": game.cover.as_ref().map(|c| &c.path),
             "source": source.label(),
@@ -104,6 +105,8 @@ pub struct Change {
     pub exe: Option<String>,
     pub appid: Option<String>,
     pub categories: Option<Vec<String>>,
+    /// As `saves` explains, or empty for unknown.
+    pub saves: Option<String>,
     /// "nvidia", "amd" or "intel".
     pub gpu: Option<String>,
     /// A GE-Proton build, or empty for the newest.
@@ -133,6 +136,9 @@ impl Launcher {
         if let Some(categories) = &change.categories {
             let names = categories.iter().map(|c| c.trim().to_owned());
             after.categories = names.filter(|c| !c.is_empty() && c.to_lowercase() != GENERAL.to_lowercase()).collect();
+        }
+        if let Some(saves) = &change.saves {
+            after.saves = saves.trim().to_owned();
         }
         after.gpu = change.gpu.clone().unwrap_or(after.gpu);
         after.proton = change.proton.clone().unwrap_or(after.proton);
@@ -188,6 +194,7 @@ impl Launcher {
             ("PROTON", quote(&old.proton), quote(&new.proton)),
             ("GPU", quote(&old.gpu), quote(&new.gpu)),
             ("COVER", quote(&old.custom_cover), quote(&new.custom_cover)),
+            ("SAVES", quote(&old.saves), quote(&new.saves)),
             ("CATEGORIES", list(&old.categories), list(&new.categories)),
         ] {
             if old != new {
@@ -226,6 +233,9 @@ fn check(game: &Game) -> io::Result<()> {
     }
     if !game.appid.chars().all(|c| c.is_ascii_digit()) {
         return Err(invalid("a Steam app id is a number"));
+    }
+    if !game.saves.is_empty() && !crate::saves::is_valid(&game.saves) {
+        return Err(invalid("the save folder starts with %APPDATA%, %LOCALAPPDATA%, %LOCALLOW%, %DOCUMENTS%, %SAVEDGAMES%, %USERPROFILE%, %PROGRAMDATA%, %PUBLIC%, %GAME%, / or ~/"));
     }
     if !crate::cards::is_known(&game.gpu) {
         return Err(invalid("the GPU is nvidia, amd or intel"));
@@ -382,18 +392,21 @@ mod tests {
             appid: Some("42".into()),
             categories: Some(vec!["Co-op \"2\"".into(), " ".into(), "general".into(), "RPG".into()]),
             gpu: Some("amd".into()),
+            saves: Some(r"%APPDATA%\Studio $1\Moss".into()),
             proton: Some("GE-Proton9-20".into()),
             ..Change::default()
         };
         s.launcher.change("moss", &change).unwrap();
         let game = s.game();
         assert_eq!((game.exe, game.appid.as_str(), game.gpu.as_str()), (exe, "42", "amd"));
+        assert_eq!(game.saves, r"%APPDATA%\Studio $1\Moss");
         assert_eq!((game.categories, game.name.as_str()), (vec!["Co-op \"2\"".into(), "RPG".into()], "Moss.v1.2"));
         assert!(s.config().starts_with("# mine\n") && s.config().contains("ARGS=(-a \"b c\")"));
         s.launcher.change("moss", &Change { categories: Some(vec![]), ..Change::default() }).unwrap();
         assert!(s.game().categories.is_empty());
         for bad in [
             Change { gpu: Some("matrox".into()), ..Change::default() },
+            Change { saves: Some("saves".into()), ..Change::default() },
             Change { appid: Some("x1".into()), ..Change::default() },
             Change { exe: Some("/nonexistent.exe".into()), ..Change::default() },
         ] {

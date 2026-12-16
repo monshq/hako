@@ -9,7 +9,7 @@ mod view;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, PointerPress, SurfaceFit, TextEdit, Tx, Waker};
@@ -72,6 +72,8 @@ pub struct State {
     /// Background jobs that run, by what they're about.
     jobs: BTreeSet<String>,
     log_text: AnsiLog,
+    /// The next change takes effect without moving anything.
+    snap: bool,
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
 }
@@ -149,6 +151,7 @@ impl State {
             menu: None,
             jobs: BTreeSet::new(),
             log_text: AnsiLog::new(),
+            snap: false,
             frozen: false,
         }
     }
@@ -360,8 +363,21 @@ impl State {
     fn show_folder(&mut self, slug: &str, tx: &mut Tx) {
         let Some(game) = self.library.get(slug) else { return };
         let folder = folders::home(game, &self.settings.game_folders);
+        self.show(&folder, tx);
+    }
+
+    fn show_saves(&mut self, slug: &str, tx: &mut Tx) {
+        let saves = self.library.get(slug).zip(self.backend.as_ref()).and_then(|(g, b)| b.launcher().saves(g));
+        match saves {
+            Some(folder) if folder.is_dir() => self.show(&folder, tx),
+            Some(folder) => self.tell(slug, format!("No saves yet. They should appear in {}", folder.display())),
+            None => {}
+        }
+    }
+
+    fn show(&mut self, folder: &Path, tx: &mut Tx) {
         let shown = if folder.is_dir() {
-            tx.open_path(&folder).map_err(|e| e.to_string())
+            tx.open_path(folder).map_err(|e| e.to_string())
         } else {
             Err(format!("{} isn't there. Is its drive mounted?", folder.display()))
         };
@@ -479,9 +495,12 @@ impl State {
             }
             Event::Sized(sizes) if sizes == self.sizes => return false,
             Event::Sized(sizes) => {
+                // The first time ever the games are there already; they just take their places.
+                self.snap = self.sizes.is_empty();
                 self.sizes = sizes;
                 self.resort();
             }
+            Event::Plan { slug, plan } => return self.planned(&slug, plan),
             Event::Done { job, result } => self.done(job, result),
         }
         true
@@ -526,10 +545,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
         changed |= s.handle(event);
     }
+    let snap = std::mem::take(&mut s.snap);
     changed |= s.update_backdrop(tx);
     changed |= s.clear_old_news(tx);
     changed |= s.follow_log(tx);
-    if changed {
+    if changed && !snap {
         tx.animated(); // What no input caused snaps otherwise.
     }
     changed

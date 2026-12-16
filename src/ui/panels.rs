@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Callout, Dialog, Field, Kit, RadioGroup, RadioItem, SegmentedControl, Select, Switch, TextInput,
+    Button, ButtonVariant, Callout, Checkbox, Dialog, Field, Kit, RadioGroup, RadioItem, SegmentedControl, Select, Spinner, Switch, TextInput,
 };
 
 use super::State;
@@ -18,10 +18,12 @@ use crate::launch::{Launcher, is_native, window_id};
 use crate::library::Game;
 use crate::playtime::{self, Records};
 use crate::settings::GameFolder;
+use crate::uninstall::{Choice, Place, Plan};
 
 pub(super) enum Panel {
     Settings(Desk),
     Game(Box<GamePage>),
+    Uninstall(Uninstall),
 }
 
 /// What the settings need to know about the desktop, asked once when they open.
@@ -37,12 +39,27 @@ pub(super) struct GamePage {
     name: TextEdit,
     categories: TextEdit,
     appid: TextEdit,
+    saves: TextEdit,
     gpu: String,
     cards: Vec<&'static str>,
     /// Empty for the newest.
     proton: String,
     protons: Vec<String>,
     choosing_proton: bool,
+}
+
+pub(super) struct Uninstall {
+    slug: String,
+    /// `None` while it's being worked out.
+    plan: Option<Result<Plan, String>>,
+    choice: Choice,
+}
+
+#[cfg(test)]
+impl Uninstall {
+    pub(super) fn is_planned(&self) -> bool {
+        self.plan.is_some()
+    }
 }
 
 const NEWEST: &str = "Newest installed";
@@ -67,6 +84,7 @@ impl State {
             name: TextEdit::new(game.name.as_str()),
             categories: TextEdit::new(game.categories.join(", ")),
             appid: TextEdit::new(game.appid.as_str()),
+            saves: TextEdit::new(game.saves.as_str()),
             gpu: game.gpu.clone(),
             cards: self.backend.as_ref().map_or(vec!["nvidia", "amd"], |b| b.launcher().cards.clone()),
             proton: game.proton.clone(),
@@ -93,6 +111,7 @@ impl State {
             name: Some(page.name.text.trim().to_owned()).filter(|n| *n != game.name),
             categories: Some(categories).filter(|c| *c != game.categories),
             appid: Some(page.appid.text.trim().to_owned()).filter(|a| *a != game.appid),
+            saves: Some(page.saves.text.trim().to_owned()).filter(|s| *s != game.saves),
             gpu: Some(page.gpu.clone()).filter(|g| *g != game.gpu),
             proton: Some(page.proton.clone()).filter(|p| *p != game.proton),
             ..Change::default()
@@ -107,6 +126,36 @@ impl State {
     fn change_game(&mut self, slug: String, title: &str, change: Change) {
         self.job(&format!("Changing {title}"), move |launcher| {
             launcher.change(&slug, &change).map(|()| String::new()).map_err(|e| e.to_string())
+        });
+    }
+
+    pub(super) fn open_uninstall(&mut self, slug: &str) {
+        if let Some(backend) = &self.backend {
+            backend.plan_uninstall(slug);
+        }
+        self.panel = Some(Panel::Uninstall(Uninstall { slug: slug.to_owned(), plan: None, choice: Choice::default() }));
+    }
+
+    /// Returns whether anyone still waits for this.
+    pub(super) fn planned(&mut self, slug: &str, plan: Result<Plan, String>) -> bool {
+        match &mut self.panel {
+            Some(Panel::Uninstall(u)) if u.slug == slug => u.plan = Some(plan),
+            _ => return false,
+        }
+        true
+    }
+
+    fn choose(&mut self, change: impl FnOnce(&mut Choice)) {
+        if let Some(Panel::Uninstall(u)) = &mut self.panel {
+            change(&mut u.choice);
+        }
+    }
+
+    fn uninstall(&mut self, permanently: bool) {
+        let Some(Panel::Uninstall(u)) = self.panel.take() else { return };
+        let name = self.library.get(&u.slug).map_or(u.slug.clone(), |g| g.name.clone());
+        self.job(&format!("Uninstalling {name}"), move |launcher| {
+            launcher.uninstall(&u.slug, Choice { permanently, ..u.choice })
         });
     }
 
@@ -180,6 +229,11 @@ pub(super) fn build(s: &State, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
         Some(Panel::Game(page)) => {
             if let Some(game) = s.library.get(&page.slug) {
                 game_page(s, page, game, size, k, layer);
+            }
+        }
+        Some(Panel::Uninstall(u)) => {
+            if let Some(game) = s.library.get(&u.slug) {
+                uninstall(u, game, size, k, layer);
             }
         }
     }
@@ -367,6 +421,9 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
         let appid = Field::new().label("Steam app id").suffix("Brings fixes and the cover for this game along").control(appid.build(k));
         fields = fields.child(appid.build(k));
     }
+    let saves_input = input(&page.saves, "Save folder").placeholder("Unknown").on_edit(|s: &mut State| &mut s.page().saves);
+    let saves = Field::new().label("Save folder").suffix("Like %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game");
+    fields = fields.child(saves.control(saves_input.build(k)).build(k));
 
     let played = s.played.get(&game.slug).copied().unwrap_or_default();
     let history = match playtime::duration(played.seconds).as_str() {
@@ -407,6 +464,46 @@ fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit,
     let body = body.child(side).child(fields);
     dialog("game-panel", &game.name, size, (780.0, 600.0), body).footer(footer).build(k, layer);
     layer.extend(menus);
+}
+
+fn uninstall(u: &Uninstall, game: &Game, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
+    let mut body = col().w_full().gap(16.0);
+    let place = |p: &Place| format!("{}  ({})", p.dir.display(), folders::readable(p.size));
+    let path = |words: String| text(words).w_full().wrap().font(k.ty.ui).color(k.c.text_base);
+    let button = |label: &str, permanently: bool| Button::new(label).on_press(move |s: &mut State| s.uninstall(permanently));
+    let mut footer = row().w_full().gap(8.0).justify_end();
+    let cancel = Button::new("Cancel").variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.panel = None);
+    footer = footer.child(cancel.build(k).key("cancel"));
+    match &u.plan {
+        None => body = body.child(Spinner::new().build(k)).child(note(k, "Looking at its files…")),
+        Some(Err(problem)) => body = body.child(Callout::danger().title(problem).build(k)),
+        Some(Ok(plan)) => {
+            match (&plan.files, &plan.around) {
+                (Err(why), _) => body = body.child(note(k, why)).child(note(k, "Only its entry here goes away.")),
+                (Ok(own), None) => body = body.child(note(k, "This folder goes away:")).child(path(place(own))),
+                (Ok(own), Some(around)) => {
+                    let choices = RadioGroup::new()
+                        .key("around")
+                        .label("This folder goes away")
+                        .item(RadioItem::new(format!("Only the game: {}", place(own)), !u.choice.around).key("own").on_select(|s: &mut State| s.choose(|c| c.around = false)))
+                        .item(RadioItem::new(format!("With what lies around it: {}", place(around)), u.choice.around).key("all").on_select(|s: &mut State| s.choose(|c| c.around = true)));
+                    body = body.child(choices.build(k));
+                }
+            }
+            if let Some(prefix) = &plan.prefix {
+                let label = format!("Also its Wine prefix ({}), which can hold saves", folders::readable(prefix.size));
+                body = body.child(Checkbox::new(u.choice.prefix).label(label).wrap().on_toggle(|s: &mut State| s.choose(|c| c.prefix = !c.prefix)).build(k));
+            }
+            if plan.files.is_ok() || u.choice.prefix {
+                body = body.child(note(k, "Playtime stays. Saves found in the game's folder are copied to a safe place first. The trash frees no space until you empty it."));
+                footer = footer.child(button("Delete permanently", true).variant(ButtonVariant::Danger).build(k).key("delete"));
+                footer = footer.child(button("Move to trash", false).variant(ButtonVariant::Contrast).build(k).key("trash"));
+            } else {
+                footer = footer.child(button("Remove from library", false).variant(ButtonVariant::Contrast).build(k).key("remove"));
+            }
+        }
+    }
+    dialog("uninstall-panel", &format!("Uninstall {}?", game.name), size, (620.0, 360.0), body).footer(footer).build(k, layer);
 }
 
 fn tools(game: &Game, running: bool, k: &Kit) -> El {

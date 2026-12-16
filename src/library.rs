@@ -51,6 +51,8 @@ pub struct Game {
     pub gpu: String,
     pub args: Vec<String>,
     pub categories: Vec<String>,
+    /// `SAVES=`: where its saves are, in the spelling that `saves` explains, or empty if unknown.
+    pub saves: String,
     /// `COVER=`: the picture wingame is told to make the art from, or empty.
     pub custom_cover: String,
     /// The portrait cover `wingame sync` made, if there is one.
@@ -95,9 +97,9 @@ for __f in "$1"/*.conf; do
     __err=$(
         exec 2>&1 >/dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ARGS=() CATEGORIES=()
         source "$__f" 3>&-
-        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" \
+        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" "$SAVES" \
             "${#ARGS[@]}" "${ARGS[@]}" "${#CATEGORIES[@]}" "${CATEGORIES[@]}" >&3
     )
     __status=$?
@@ -150,6 +152,7 @@ fn parse(out: &[u8]) -> Option<Library> {
                     proton: fields.next()?,
                     gpu: fields.next()?,
                     custom_cover: fields.next()?,
+                    saves: fields.next()?,
                     args: array(&mut fields)?,
                     categories: array(&mut fields)?.into_iter().filter(|c| !c.is_empty()).collect(),
                     cover: None,

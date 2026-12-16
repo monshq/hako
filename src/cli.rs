@@ -37,8 +37,9 @@ gameui import-lutris          take over the playtime Lutris has counted (again a
 gameui llm                    print instructions for an LLM to fix titles and covers
 gameui games [games]          print game data as JSON, which the LLM asks for itself
 gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
-                  [--appid <id>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
+                  [--appid <id>] [--saves <folder>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
                               change a game's settings (--category General: none;
+                              --saves: as in %APPDATA%\\Studio\\Game, %GAME%\\save or ~/.config/game;
                               --force: take even a small or wide cover)
 
 [games] is which games to include: slugs, --category <name>, or --all.
@@ -303,6 +304,7 @@ fn parse_set(args: &[String]) -> Result<(String, Change), String> {
             "--category" => change.categories.get_or_insert_default().push(value()?),
             "--exe" => change.exe = Some(value()?),
             "--appid" => change.appid = Some(value()?),
+            "--saves" => change.saves = Some(value()?),
             "--gpu" => change.gpu = Some(value()?),
             "--proton" => change.proton = Some(value()?),
             "--force" => change.force = true,

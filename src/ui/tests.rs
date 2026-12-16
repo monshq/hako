@@ -9,6 +9,21 @@ use super::*;
 use crate::library::Paths;
 use crate::settings::Dirs;
 
+/// What a window runs on: the made-up library, with a data folder of its own.
+fn parts() -> (Launcher, Runner, tempfile::TempDir) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
+    let runner = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
+    let records = fixtures.join("data/gameui/playtime/sessions.jsonl");
+    std::fs::create_dir_all(dir.path().join("data/playtime")).unwrap();
+    std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
+    let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
+    let protons = dir.path().join("protons");
+    let launcher = Launcher { dirs, settings: Settings::default(), protons, cards: vec!["nvidia", "amd"], online: false };
+    (launcher, runner, dir)
+}
+
 struct Window {
     rt: Runtime<State>,
     _dir: tempfile::TempDir,
@@ -16,16 +31,7 @@ struct Window {
 
 impl Window {
     fn open() -> Window {
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-        let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { configs: fixtures.join("config/wingame"), cache: fixtures.join("cache/wingame") };
-        let runner = Runner::new(fixtures.join("bin/wingame").into(), paths.clone(), dir.path().join("launch"));
-        let records = fixtures.join("data/gameui/playtime/sessions.jsonl");
-        std::fs::create_dir_all(dir.path().join("data/playtime")).unwrap();
-        std::fs::copy(records, dir.path().join("data/playtime/sessions.jsonl")).unwrap();
-        let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
-        let settings = Settings::default();
-        let launcher = Launcher { dirs, settings, protons: dir.path().join("protons"), cards: vec!["nvidia", "amd"], online: false };
+        let (launcher, runner, dir) = parts();
         let mut window =
             Window { rt: app(launcher, runner).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
         window.until(|s| s.load == Load::Ready && !s.played.is_empty());
@@ -257,6 +263,33 @@ fn sorting_by_size_puts_the_largest_first_and_unknown_ones_last() {
     let top: Vec<&str> = s.visible.iter().take(3).map(|&i| s.library.games[i].slug.as_str()).collect();
     assert_eq!(top, ["rookwood", "kitefall", "ashen-orchard"]);
     assert_eq!(w.selected(), "ashen-orchard", "the selection stays with its game");
+}
+
+#[test]
+fn games_show_up_in_order_at_once() {
+    let (launcher, runner, dir) = parts();
+    std::fs::write(dir.path().join("data/sizes.json"), r#"{"kitefall": 5}"#).unwrap();
+    let backend = Backend::start(launcher, runner, std::sync::Arc::new(|| {}));
+    let mut known = (false, false);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        match backend.next_event() {
+            Some(Event::Played(played)) => known.0 = !played.is_empty(),
+            Some(Event::Sized(sizes)) => known.1 = sizes.get("kitefall") == Some(&5),
+            Some(Event::Loaded(_)) => break,
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    assert_eq!(known, (true, true), "what they're sorted by comes before the games");
+}
+
+#[test]
+fn uninstalling_asks_first() {
+    let mut w = Window::open();
+    w.rt.update(|s, _| s.open_uninstall("kitefall"));
+    w.until(|s| matches!(&s.panel, Some(Panel::Uninstall(u)) if u.is_planned()));
+    w.key(Key::Escape);
+    assert!(w.rt.state.panel.is_none() && w.rt.state.library.get("kitefall").is_some());
 }
 
 #[test]

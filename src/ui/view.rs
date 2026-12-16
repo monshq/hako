@@ -304,6 +304,7 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
             act(s, &slug, tx);
         })
     };
+    let has_saves = s.library.get(slug).is_some_and(|g| !g.saves.is_empty());
     let play = if s.is_running(slug) {
         item("Stop", |s, slug, _| s.stop(slug))
     } else {
@@ -315,7 +316,10 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .at(at.x, at.y)
         .item(play)
         .item(item("Show in file manager", |s, slug, tx| s.show_folder(slug, tx)))
+        .item(item("Show save files", |s, slug, tx| s.show_saves(slug, tx)).disabled(!has_saves))
         .item(item("Settings…", |s, slug, _| s.open_game(slug)).shortcut("Ctrl+E"))
+        .separator()
+        .item(item("Uninstall…", |s, slug, _| s.open_uninstall(slug)).danger(true).disabled(s.is_running(slug)))
         .on_close(|s: &mut State| s.menu = None)
         .build(k, layer);
 }

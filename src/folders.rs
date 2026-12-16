@@ -104,6 +104,31 @@ pub fn home(game: &Game, game_folders: &[GameFolder]) -> PathBuf {
     }
 }
 
+/// The folder in `home` with nothing but the game: `home` itself, unless other things lie beside the
+/// game on the way down to it.
+pub fn core(home: &Path, exe: &Path) -> PathBuf {
+    let mut dir = home.to_owned();
+    let mut core = home.to_owned();
+    while !has_program(&dir) && let Some(next) = exe.strip_prefix(&dir).ok().and_then(|r| r.components().next()) {
+        let next = dir.join(next);
+        // Parts make the folder around them the game, and so does the engine beside the project.
+        if !next.is_dir() || named(&next, &PARTS) || dir.join("Engine").is_dir() {
+            break;
+        }
+        if fs::read_dir(&dir).is_ok_and(|entries| entries.count() > 1) {
+            core = next.clone();
+        }
+        dir = next;
+    }
+    core
+}
+
+/// Whether a folder looks like one full of games, rather than like one game.
+pub fn is_collection(dir: &Path) -> bool {
+    let others = |d: &&PathBuf| !named(d, &PARTS) && !named(d, &EXTRAS) && !split(d, 1).is_empty();
+    subfolders(dir).iter().filter(others).count() >= 3
+}
+
 /// The bytes of everything in a folder, or `None` when it isn't there.
 pub fn size(dir: &Path) -> Option<u64> {
     let mut total = 0;

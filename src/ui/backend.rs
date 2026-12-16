@@ -16,7 +16,8 @@ use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
 use crate::process::{self, Exit, Readiness, Runner};
-use crate::settings::Settings;
+use crate::settings::{Settings, write_whole};
+use crate::uninstall::Plan;
 
 /// How often to look for games started or closed outside this app.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
@@ -34,6 +35,8 @@ pub enum Event {
     Played(HashMap<String, Played>),
     /// How many bytes the games' folders hold, without the games that aren't there.
     Sized(HashMap<String, u64>),
+    /// What uninstalling a game can remove.
+    Plan { slug: String, plan: Result<Plan, String> },
     /// A background job ended, with what to tell about it.
     Done { job: String, result: Result<String, String> },
 }
@@ -98,10 +101,16 @@ impl Backend {
                 watcher.send(Watch::Games(library.games.clone())).ok();
             }
             let games = library.as_ref().map(|l| l.games.clone()).unwrap_or_default();
-            reports.send(Event::Loaded(library));
+            // What the games are sorted by comes first, so they show up in order.
             let records = Records::new(&dirs.data);
             records.recover().ok(); // It's only housekeeping; the next try may work.
             reports.send(Event::Played(records.totals()));
+            let sizes_file = dirs.data.join("sizes.json");
+            if measured.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
+                let known = std::fs::read(&sizes_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                reports.send(Event::Sized(known.unwrap_or_default()));
+            }
+            reports.send(Event::Loaded(library));
             // Comes last, since it can take some seconds. Holding the lock keeps reloads from
             // measuring the same at the same time.
             let mut measured = measured.lock().unwrap_or_else(PoisonError::into_inner);
@@ -110,7 +119,10 @@ impl Backend {
                 return;
             }
             let size = |g: &Game| Some((g.slug.clone(), folders::size(&folders::home(g, &game_folders))?));
-            reports.send(Event::Sized(games.iter().filter_map(size).collect()));
+            let sizes: HashMap<String, u64> = games.iter().filter_map(size).collect();
+            let saved = serde_json::to_vec(&sizes).map(|json| write_whole(&sizes_file, &json));
+            drop(saved); // Only for the order at the next start.
+            reports.send(Event::Sized(sizes));
             *measured = Some(Measured { games: these, at: Instant::now() });
         });
     }
@@ -121,6 +133,14 @@ impl Backend {
         thread::spawn(move || {
             let result = work(&launcher);
             reports.send(Event::Done { job, result });
+        });
+    }
+
+    pub fn plan_uninstall(&self, slug: &str) {
+        let (launcher, reports, slug) = (self.launcher.clone(), self.reports.clone(), slug.to_owned());
+        thread::spawn(move || {
+            let plan = launcher.plan_uninstall(&slug);
+            reports.send(Event::Plan { slug, plan });
         });
     }
 
