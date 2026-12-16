@@ -80,16 +80,16 @@ at the latest after two minutes).
 The binary carries its own instructions, so an agent needs nothing else:
 
 ```sh
-claude "$(gameui llm)"                     # games in General
-claude "$(gameui llm --category NAME)"     # another category; --all for everything
-gameui llm some-slug other-slug            # just these, for any LLM that can run commands
+claude "$(gameui llm)"                               # games in General
+claude "$(gameui llm) Only the category Puzzle."     # or whatever else you'd like
 ```
 
-It prints what to do, followed by the games as JSON: title, slug, path, and where each cover came
-from. All covers are saved at 528x704, so covers count as bad when they're missing, were
+It prints what to do, for any LLM that can run commands. No games are in there: the LLM asks for them
+with `gameui games [--category NAME | --all | SLUG...]`, which prints their titles, slugs, paths, and
+where each cover came from. All covers are saved at 528x704, so covers count as bad when they're missing, were
 composed from an icon or title screen, or come from a `COVER=` image less than 480 pixels wide (the
-widest tile on a 2x display). Titles in other categories stay out unless you ask for them, since all
-this goes to whoever runs the LLM.
+widest tile on a 2x display). It's told to leave other categories alone
+unless you mention them, since what it reads goes to whoever runs it.
 
 The agent applies its changes with `gameui set <slug> --name <title> --cover <image>`, which also
 works by hand. That checks the image and copies it to `~/.local/share/gameui/covers`, changes `NAME=`

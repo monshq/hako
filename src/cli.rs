@@ -32,8 +32,8 @@ gameui cover <slug>...        make covers again (--missing: for every game witho
 gameui proton                 install the newest GE-Proton, if there's a newer one
 gameui import-lutris          take over the playtime Lutris has counted (again and again if you like)
 
-gameui llm [games]            print instructions and game data for an LLM to fix titles and covers
-gameui games [games]          print only the game data, as JSON
+gameui llm                    print instructions for an LLM to fix titles and covers
+gameui games [games]          print game data as JSON, which the LLM asks for itself
 gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--exe <path>]
                   [--appid <id>] [--gpu nvidia|amd|intel] [--proton <build>] [--force]
                               change a game's settings (--category General: none;
@@ -43,6 +43,7 @@ gameui set <slug> [--name <title>] [--cover <image>] [--category <name>]... [--e
 Without it, only those without a category (“General”).
 
 To let Claude Code do it:     claude \"$(gameui llm)\"
+With a wish of your own:      claude \"$(gameui llm) Only the category Puzzle.\"
 ";
 
 /// Runs the command in `args` (without the program's name) and returns its exit code. `None` means
@@ -73,7 +74,8 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         ("cover", slugs) if !slugs.is_empty() => done(cover(slugs)),
         ("proton", []) => done(proton()),
         ("import-lutris", []) => done(import_lutris()),
-        ("llm", rest) => done(selected(rest).and_then(|games| print(&instructions(&games)))),
+        ("llm", []) => done(print(&instructions())),
+        ("llm", _) => Err("llm takes nothing after it: the LLM gets the games itself, with “gameui games”".into()),
         ("games", rest) => done(selected(rest).and_then(|games| print(&json(&games)))),
         ("set", rest) => done(set(rest)),
         ("help" | "--help" | "-h", _) => done(print(HELP)),
@@ -238,8 +240,9 @@ fn select(library: Library, args: &[String]) -> Result<Vec<Game>, String> {
             "--category" => {
                 let name = args.next().ok_or("--category needs a name")?;
                 let known = crate::filter::categories(&library.games);
-                let found = known.into_iter().find(|c| c.label().to_lowercase() == name.to_lowercase());
-                categories.push(found.ok_or_else(|| format!("no games are in the category “{name}”"))?);
+                let found = known.iter().find(|c| c.label().to_lowercase() == name.to_lowercase()).cloned();
+                let names = || known.iter().map(Category::label).collect::<Vec<_>>().join(", ");
+                categories.push(found.ok_or_else(|| format!("there's no category “{name}”, only: {}", names()))?);
             }
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}\n\n{HELP}")),
             slug if library.get(slug).is_none() => return Err(format!("no game has the slug “{slug}”")),
@@ -259,13 +262,12 @@ fn json(games: &[Game]) -> String {
     format!("[\n{}\n]\n", lines.join(",\n"))
 }
 
-fn instructions(games: &[Game]) -> String {
+fn instructions() -> String {
     let program = library::own_program().display().to_string();
-    let guide = include_str!("llm.md")
+    include_str!("llm.md")
         .replace("'{{gameui}}'", &shell_quote(&program))
         .replace("{{gameui}}", &program)
-        .replace("{{min_width}}", &MIN_COVER_WIDTH.to_string());
-    format!("{guide}\n```json\n{}```\n", json(games))
+        .replace("{{min_width}}", &MIN_COVER_WIDTH.to_string())
 }
 
 /// Bare when it needs no quotes, else in single ones.
@@ -334,16 +336,15 @@ mod tests {
         assert_eq!(picked(&["--category", "puzzle"]).unwrap(), ["iron"]);
         assert_eq!(picked(&["--all"]).unwrap().len(), 3);
         assert_eq!(picked(&["night"]).unwrap(), ["night"], "named, so asked for");
-        assert!(picked(&["nope"]).is_err() && picked(&["--category", "nope"]).is_err() && picked(&["--bogus"]).is_err());
+        assert!(picked(&["nope"]).is_err() && picked(&["--category", "nope"]).unwrap_err().ends_with("General, Horror, Puzzle, All") && picked(&["--bogus"]).is_err());
     }
 
     #[test]
     fn the_instructions_are_complete() {
+        assert!(!instructions().contains("{{"), "every placeholder is filled in");
+        assert!(run(&args(&["llm", "--all"])).unwrap().is_err(), "games don't go into the prompt");
         let game = Game { slug: "moss".into(), name: "Moss \"1\"".into(), ..Game::default() };
-        let text = instructions(&[game]);
-        assert!(!text.contains("{{"), "every placeholder is filled in");
-        let data = text.split("```json\n").nth(1).unwrap().trim_end().trim_end_matches("```");
-        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&json(&[game])).unwrap();
         assert_eq!(data[0]["name"], "Moss \"1\"");
         assert_eq!(data[0]["cover"]["problem"], "missing");
     }
