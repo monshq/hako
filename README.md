@@ -38,6 +38,10 @@ and the search covers the selected one.
 Games run in their own session, so they survive closing the app. Ones started elsewhere, such as in
 a terminal, also show as running; that comes from `/proc`, checked every 3 seconds.
 
+A launched cover crackles with electricity while Proton gets ready, and glows once the game's window
+is open (asked from niri; without a window to match, 20 seconds after the game's process appears, and
+at the latest after two minutes). The glow stands still while this window isn't focused.
+
 ## Development
 
 ```sh
@@ -56,7 +60,8 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/library.rs` evaluates the configs with bash and finds art.
 - `src/filter.rs` decides what the grid shows: the category and the search.
 - `src/process.rs` launches games, sees which ones run, and reads logs.
-- `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is how it looks.
+- `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is how it looks,
+  `effects.rs` the light around covers, `backdrop.rs` the blurred picture behind them.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To
 move it, change every `rev`, compare `[patch.crates-io]` with Rune's own, and open a real window:

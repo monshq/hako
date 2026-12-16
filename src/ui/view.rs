@@ -1,12 +1,12 @@
 //! How the window looks.
 
-use rune::{Align, Color, Cx, El, GrowthSpec, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, icon, oklch, row, text};
+use rune::{Align, Beat, Color, Cx, Easing, El, GrowthSpec, ScrollSpec, Sequence, Spring, SurfaceFit, TextStyle, Tx, col, el, icon, oklch, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, LogView, ScrollBar, SegmentedControl, Spinner, TextInput,
     Toast, ToastRegion,
 };
 
-use super::{Load, LogWindow, Notice, State};
+use super::{effects, Load, LogWindow, Notice, State};
 use crate::filter::Category;
 use crate::library::Game;
 
@@ -18,9 +18,24 @@ pub(super) const COVER_RATIO: f32 = 3.0 / 4.0;
 /// Cells are between these widths: as many columns as fit at the minimum share the window.
 const CELL_MIN: f32 = 160.0;
 pub(super) const CELL_MAX: f32 = 240.0;
+pub(super) const RADIUS: f32 = 10.0;
 const GAP: f32 = 18.0;
 const PAD: f32 = 24.0;
 const TITLE: f32 = 30.0;
+/// Room above the first row for the effects around its covers.
+const GRID_TOP: f32 = 24.0;
+
+/// The ring's way to the next cover, and the covers' to their places in a new search.
+const RING_MOTION: Spring = Spring::new(0.16, 0.0);
+const REFLOW_MOTION: Spring = Spring::new(0.24, 0.0);
+
+/// A launched cover comes forward for a moment.
+const LIFT: &[Beat] = &[
+    Beat::new(0.0),
+    Beat::new(0.12).scale(1.06).translate(0.0, -4.0).easing(Easing::EASE_OUT),
+    Beat::new(0.42).easing(Easing::EASE_IN_OUT),
+];
+const LIFT_LASTS: f64 = 0.42;
 
 pub(super) fn row_key(row: usize) -> String {
     format!("row-{row}")
@@ -36,7 +51,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(log) = &s.log {
         log_dialog(s, log, cx.window_size(), &k, &mut layer);
     }
-    let page = col().w_full().h_full().child(header(s, width, &k)).child(categories(s, &k)).child(match &s.load {
+    // Keyed, since it would lose its scroll position when the backdrop before it comes or goes.
+    let page = col().key("page").w_full().h_full().child(header(s, width, &k)).child(categories(s, &k)).child(match &s.load {
         Load::Loading => message(&k, Some(Spinner::new().build(&k)), "Loading games…", "", None),
         Load::Failed(error) => {
             let retry = Button::new("Try again").on_press(|s: &mut State| s.reload()).build(&k);
@@ -49,9 +65,22 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(k.c.bg_base)
         .preserve_focus_on_press(true)
+        .children(backdrop(s, &k))
         .child(page)
         .child(notices(s, &k))
         .children(layer)
+}
+
+/// The selected cover, blurred and dimmed towards the bottom, cross-fading to the next one.
+fn backdrop(s: &State, k: &Kit) -> Option<El> {
+    let (slug, image) = s.backdrop.as_ref()?;
+    let fill = || el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert();
+    let picture = fill()
+        .key(format!("backdrop-{slug}"))
+        .pixels_fit(image.pixels(), SurfaceFit::Fill)
+        .transition_motion(Spring::new(0.4, 0.0), Spring::new(0.4, 0.0));
+    let shade = fill().gradient(k.c.bg_base.alpha(0.62), k.c.bg_base.alpha(0.9));
+    Some(fill().key("backdrop").a11y_hidden().child(picture).child(shade))
 }
 
 fn header(s: &State, width: f32, k: &Kit) -> El {
@@ -77,20 +106,20 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
         .pb(12.0)
         .gap(16.0)
         .center_y()
-        .child(row().grow(1.0).shrink().min_w(0.0).child(row().w_full().max_w(460.0).child(search)));
+        .child(row().key("search-box").grow(1.0).shrink().min_w(0.0).child(row().w_full().max_w(460.0).child(search)));
     if !s.library.broken.is_empty() && width > 640.0 {
         let label = match s.library.broken.len() {
             1 => "1 unreadable config".to_owned(),
             n => format!("{n} unreadable configs"),
         };
         bar = bar.child(
-            Button::new(label).variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.open_broken_configs()).build(k),
+            Button::new(label).variant(ButtonVariant::Ghost).on_press(|s: &mut State| s.open_broken_configs()).build(k).key("broken-configs"),
         );
     }
     // Running games of other categories don't give themselves away here.
     let running = s.library.games.iter().filter(|g| s.category.contains(g) && s.is_running(&g.slug)).count();
     if running > 0 {
-        bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k));
+        bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k).key("running-count"));
     }
     bar
 }
@@ -98,7 +127,7 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
 fn categories(s: &State, k: &Kit) -> El {
     let labels: Vec<&str> = s.categories.iter().map(Category::label).collect();
     let current = s.categories.iter().position(|c| *c == s.category);
-    row().w_full().px(PAD).pb(12.0).child(
+    row().w_full().px(PAD).child(
         SegmentedControl::new(&labels, current)
             .key("categories")
             .label("Category")
@@ -116,7 +145,7 @@ fn grid(s: &State, width: f32, k: &Kit) -> El {
     let cell = ((inner - GAP * (columns - 1) as f32) / columns as f32).min(CELL_MAX);
     let row_height = cell / COVER_RATIO + TITLE + GAP;
     let kit = k.clone();
-    let rows = col().key("rows").w_full().pt(6.0).pb(PAD - GAP).growth(GrowthSpec::default()).virtual_rows(
+    let rows = col().key("rows").w_full().pt(GRID_TOP).pb(PAD - GAP).growth(GrowthSpec::default()).virtual_rows(
         s.visible.len().div_ceil(columns),
         row_height,
         |_: &State, r| row_key(r).into(),
@@ -125,6 +154,16 @@ fn grid(s: &State, width: f32, k: &Kit) -> El {
             row().w_full().px(PAD).h(row_height).gap(GAP).children(cells)
         },
     );
+    // One ring for the whole grid, so it can travel.
+    let (column, row) = ((s.selected % columns) as f32, (s.selected / columns) as f32);
+    let ring = el()
+        .key("ring")
+        .absolute(PAD + column * (cell + GAP), GRID_TOP + row * row_height)
+        .size(cell, cell / COVER_RATIO)
+        .radius(RADIUS)
+        .outline(3.0, 2.0, k.c.border_focus)
+        .frame_motion(RING_MOTION)
+        .inert();
     col()
         .key(GRID)
         .role("listbox")
@@ -134,7 +173,7 @@ fn grid(s: &State, width: f32, k: &Kit) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_margin(GAP)
-        .child(rows)
+        .child(col().key("sheet").w_full().child(rows).child(ring))
         .scroll_bar(k)
 }
 
@@ -142,23 +181,34 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     let game = &s.library.games[s.visible[index]];
     let selected = index == s.selected;
     let running = s.is_running(&game.slug);
-    let art = el().size(width, width / COVER_RATIO).radius(10.0).clip_rounded(10.0);
+    let art = el().size(width, width / COVER_RATIO).radius(RADIUS).clip_rounded(RADIUS);
     let art = match s.cover(&game.slug) {
         Some(image) => art.fill(k.c.layer_02).child(el().key(format!("cover-{}", game.slug)).w_full().h_full().pixels_fit(image.pixels(), SurfaceFit::Fill)),
         // A cover still being decoded gets a plain tile, or every start would flash placeholders.
         None if s.covers.contains_key(&game.slug) && s.covers[&game.slug].1.error().is_none() => art.fill(k.c.layer_02),
         None => placeholder(game, width, art),
     };
-    let status = if running {
+    let activity = s.activity.get(&game.slug);
+    let starting = activity.is_some_and(|a| a.ready.is_none());
+    let status = if starting {
+        Some(Badge::new("Starting").variant(BadgeVariant::Accent))
+    } else if running {
         Some(Badge::new("Running").variant(BadgeVariant::Success))
     } else if s.has_failed(&game.slug) {
         Some(Badge::new("Failed").variant(BadgeVariant::Danger))
     } else {
         None
     };
-    let mut cover = el().size(width, width / COVER_RATIO).radius(10.0).child(art);
-    if selected {
-        cover = cover.outline(3.0, 2.0, k.c.border_focus);
+    let mut cover = el().size(width, width / COVER_RATIO).radius(RADIUS);
+    cover = match activity {
+        Some(a) => cover
+            .child(effects::slot(effects::UNDER, a, seed(&game.slug)).key("glow"))
+            .child(art)
+            .child(effects::slot(effects::OVER, a, seed(&game.slug)).key("arcs")),
+        None => cover.child(art),
+    };
+    if activity.and_then(|a| a.started).is_some_and(|at| s.now - at < LIFT_LASTS) {
+        cover = cover.sequence(Sequence::new(LIFT).release());
     }
     if let Some(badge) = status {
         cover = cover.child(el().pin(Some(8.0), Some(8.0), None, None).child(badge.build(k)));
@@ -169,6 +219,10 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     let (select, launch) = (game.slug.clone(), game.slug.clone());
     col()
         .key(format!("game-{}", game.slug))
+        .matched(format!("game-{}", game.slug))
+        .matched_in_place()
+        .matched_motion(REFLOW_MOTION)
+        .transition_motion(Spring::new(0.2, 0.0), Spring::new(0.14, 0.0))
         .role("option")
         .label(&game.name)
         .a11y_selected(selected)
@@ -209,11 +263,14 @@ fn play_button(game: &Game, k: &Kit) -> El {
         .child(icon(k.glyph.triangle_right, 20.0).color(Color::WHITE))
 }
 
+/// A number of the game's own that stays the same between runs (FNV-1a).
+fn seed(slug: &str) -> u32 {
+    slug.bytes().fold(0x811c_9dc5, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
 /// Stands in for missing art: the game's initials and name on a colour of its own.
 fn placeholder(game: &Game, width: f32, art: El) -> El {
-    // FNV-1a, so a game keeps its colour between runs.
-    let hash = game.slug.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    let hue = (hash % 360) as f32;
+    let hue = (seed(&game.slug) % 360) as f32;
     let initials: String =
         game.name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect();
     art.gradient(oklch(0.46, 0.09, hue), oklch(0.24, 0.06, hue + 30.0)).child(

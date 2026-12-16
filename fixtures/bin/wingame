@@ -13,4 +13,6 @@ esac
 source "$fixtures/config/wingame/$slug.conf"
 echo "== $slug via fake Proton" >"$log"
 export WINEPREFIX=/fixtures/prefixes/$slug
-exec -a "$EXE" sleep "${FAKE_GAME_SECONDS:-60}" >>"$log" 2>&1
+# First only a launcher, as umu-run is, then the game under the path Wine would show.
+(exec -a "$EXE" sleep "${FAKE_START_SECONDS:-1}") >>"$log" 2>&1
+exec -a "S:${EXE//\//\\}" sleep "${FAKE_GAME_SECONDS:-60}" >>"$log" 2>&1

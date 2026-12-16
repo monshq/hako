@@ -1,9 +1,10 @@
 //! Launching games through `wingame run`, seeing which ones run, and reading their logs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -141,13 +142,22 @@ fn failed(title: &'static str, reason: String) -> Exit {
     Exit::Failed { title, reason }
 }
 
-/// The slugs of `games` that run now, however they were started. `proc` is `/proc`.
+/// How far along a running game is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Only its launcher runs: umu is fetching the runtime, Proton is setting up the prefix.
+    Launcher,
+    /// The game's own process runs. Its window can still take a while.
+    Game,
+}
+
+/// The `games` that run now, however they were started. `proc` is `/proc`.
 ///
 /// `wingame run` marks every process of a game through the environment: `WINEPREFIX` is named after
 /// the slug, and native games get `SDL_APP_ID=wingame_<slug>`. Other commands (cfg, ce) share the
 /// prefix, so the process must also be about the game's own executable.
-pub fn running(games: &[Game], proc: &Path) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
+pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
+    let mut found = BTreeMap::new();
     let Ok(entries) = fs::read_dir(proc) else { return found };
     for dir in entries.flatten() {
         if !dir.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
@@ -156,14 +166,13 @@ pub fn running(games: &[Game], proc: &Path) -> BTreeSet<String> {
         // Processes of other users, and ones that just ended, can't be read.
         let Ok(environ) = fs::read(dir.path().join("environ")) else { continue };
         let Some((slug, native)) = marked(&environ) else { continue };
-        if found.contains(&slug) {
-            continue;
-        }
         let Some(game) = games.iter().find(|g| g.slug == slug) else { continue };
         let cmdline = fs::read(dir.path().join("cmdline")).unwrap_or_default();
         let args: Vec<_> = cmdline.split(|b| *b == 0).map(String::from_utf8_lossy).collect();
-        if if native { runs_native(&game.exe, &args) } else { runs_windows(&game.exe, &args) } {
-            found.insert(slug);
+        let stage = if native { native_stage(&game.exe, &args) } else { windows_stage(&game.exe, &args) };
+        if let Some(stage) = stage {
+            let best = found.entry(slug).or_insert(stage);
+            *best = stage.max(*best);
         }
     }
     found
@@ -185,19 +194,102 @@ fn marked(environ: &[u8]) -> Option<(String, bool)> {
 }
 
 /// `sh <dir>/Game.sh`, or the binary in `<dir>` that it becomes.
-fn runs_native(exe: &str, args: &[impl AsRef<str>]) -> bool {
-    let Some(dir) = Path::new(exe).parent() else { return false };
-    args.iter().any(|a| Path::new(a.as_ref()).starts_with(dir))
+fn native_stage(exe: &str, args: &[impl AsRef<str>]) -> Option<Stage> {
+    let dir = Path::new(exe).parent()?;
+    args.iter().any(|a| Path::new(a.as_ref()).starts_with(dir)).then_some(Stage::Game)
 }
 
-/// `umu-run <exe>` and its helpers, or the game, whose first argument Wine makes a Windows path.
-fn runs_windows(exe: &str, args: &[impl AsRef<str>]) -> bool {
-    if args.iter().any(|a| a.as_ref() == exe) {
-        return true;
+/// The game, whose first argument Wine makes a Windows path, or `umu-run <exe>` and its helpers.
+fn windows_stage(exe: &str, args: &[impl AsRef<str>]) -> Option<Stage> {
+    let program = args.first()?.as_ref().replace('\\', "/").to_lowercase();
+    if program.get(1..3) == Some(":/") && file_name(&program) == file_name(exe) {
+        return Some(Stage::Game);
     }
-    let Some(program) = args.first().map(|a| a.as_ref().replace('\\', "/").to_lowercase()) else { return false };
-    let name = |path: &str| path.rsplit('/').next().unwrap_or_default().to_lowercase();
-    program.get(1..3) == Some(":/") && name(&program) == name(exe)
+    args.iter().any(|a| a.as_ref() == exe).then_some(Stage::Launcher)
+}
+
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or_default().to_lowercase()
+}
+
+/// Decides when a starting game is there for the player to see.
+#[derive(Debug, Default)]
+pub struct Readiness {
+    games: BTreeMap<String, Progress>,
+}
+
+#[derive(Debug)]
+struct Progress {
+    since: Instant,
+    /// When its own process appeared.
+    process: Option<Instant>,
+    ready: bool,
+}
+
+impl Readiness {
+    /// How long after its process appeared a game counts as ready when no window can be matched to
+    /// it, as when a launcher opens the real game under another name.
+    const WINDOW_GRACE: Duration = Duration::from_secs(20);
+    /// Nothing counts as starting for longer than this.
+    const GIVE_UP: Duration = Duration::from_secs(120);
+
+    /// Whether some game hasn't shown up yet, so it's worth looking often and at windows.
+    pub fn waiting(&self) -> bool {
+        self.games.values().any(|p| !p.ready)
+    }
+
+    /// Takes in what runs at `now` and the app ids of all open windows (`None` when the compositor
+    /// can't say; the process alone decides then). Returns the games that are ready.
+    pub fn update(
+        &mut self,
+        games: &[Game],
+        running: &BTreeMap<String, Stage>,
+        windows: Option<&[String]>,
+        now: Instant,
+    ) -> BTreeSet<String> {
+        self.games.retain(|slug, _| running.contains_key(slug));
+        for (slug, stage) in running {
+            let p = self.games.entry(slug.clone()).or_insert(Progress { since: now, process: None, ready: false });
+            if *stage == Stage::Game {
+                p.process.get_or_insert(now);
+            }
+            let shown = || match (windows, games.iter().find(|g| g.slug == *slug)) {
+                (Some(ids), Some(game)) => ids.iter().any(|id| owns_window(game, id)),
+                _ => false,
+            };
+            let grace = if windows.is_some() { Self::WINDOW_GRACE } else { Duration::ZERO };
+            p.ready = p.ready
+                || p.process.is_some_and(|at| now - at >= grace)
+                || now - p.since >= Self::GIVE_UP
+                || shown();
+        }
+        self.games.iter().filter(|(_, p)| p.ready).map(|(slug, _)| slug.clone()).collect()
+    }
+}
+
+/// Wine names a window's app after the executable, or `steam_app_<id>` with an app id; wingame
+/// names native ones after the slug.
+fn owns_window(game: &Game, app_id: &str) -> bool {
+    let id = app_id.to_lowercase();
+    id == file_name(&game.exe)
+        || id == format!("wingame_{}", game.slug)
+        || (!game.appid.is_empty() && id == format!("steam_app_{}", game.appid))
+}
+
+/// The app ids of every open window, if niri is there to ask.
+pub fn window_app_ids() -> Option<Vec<String>> {
+    let mut socket = UnixStream::connect(std::env::var_os("NIRI_SOCKET")?).ok()?;
+    socket.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    socket.write_all(b"\"Windows\"\n").ok()?;
+    let mut reply = String::new();
+    BufReader::new(socket).read_line(&mut reply).ok()?;
+    app_ids(&reply)
+}
+
+fn app_ids(reply: &str) -> Option<Vec<String>> {
+    let reply: serde_json::Value = serde_json::from_str(reply).ok()?;
+    let windows = reply.pointer("/Ok/Windows")?.as_array()?;
+    Some(windows.iter().filter_map(|w| w["app_id"].as_str().map(str::to_owned)).collect())
 }
 
 #[cfg(test)]
@@ -276,7 +368,7 @@ mod tests {
         dir
     }
 
-    fn running_in(processes: &[(&[&str], &[&str])]) -> Vec<String> {
+    fn running_in(processes: &[(&[&str], &[&str])]) -> Vec<(String, Stage)> {
         let game = |slug: &str, exe: &str| Game { slug: slug.into(), exe: exe.into(), ..Game::default() };
         let games = [game("moss", "/games/Moss/Game.exe"), game("iron", "/games/Iron/Game.exe"), game("tide", "/games/Tide/Tide.sh")];
         running(&games, proc(processes).path()).into_iter().collect()
@@ -284,17 +376,17 @@ mod tests {
 
     #[test]
     fn finds_windows_games_by_prefix_and_executable() {
-        assert_eq!(running_in(&[(&["A=1", "WINEPREFIX=/p/moss"], &["python3", "/usr/bin/umu-run", "/games/Moss/Game.exe"])]), ["moss"]);
+        assert_eq!(running_in(&[(&["A=1", "WINEPREFIX=/p/moss"], &["python3", "/usr/bin/umu-run", "/games/Moss/Game.exe"])]), [("moss".into(), Stage::Launcher)]);
         // Once the launcher is gone, only the game is left, under its Windows path. Both games here
         // have the same file name; the prefix tells them apart.
-        assert_eq!(running_in(&[(&["WINEPREFIX=/p/iron/pfx/"], &[r"Z:\games\Iron\Game.exe", "-x"])]), ["iron"]);
+        assert_eq!(running_in(&[(&["WINEPREFIX=/p/iron/pfx/"], &[r"Z:\games\Iron\Game.exe", "-x"])]), [("iron".into(), Stage::Game)]);
     }
 
     #[test]
     fn finds_native_games_by_their_mark() {
         let mark: &[&str] = &["SDL_APP_ID=wingame_tide"];
-        assert_eq!(running_in(&[(mark, &["sh", "/games/Tide/Tide.sh"])]), ["tide"]);
-        assert_eq!(running_in(&[(mark, &["/games/Tide/lib/py3-linux-x86_64/Tide"])]), ["tide"]);
+        assert_eq!(running_in(&[(mark, &["sh", "/games/Tide/Tide.sh"])]), [("tide".into(), Stage::Game)]);
+        assert_eq!(running_in(&[(mark, &["/games/Tide/lib/py3-linux-x86_64/Tide"])]), [("tide".into(), Stage::Game)]);
         // A browser the game opened inherits the mark.
         assert!(running_in(&[(mark, &["/usr/bin/browser", "https://example.com"])]).is_empty());
     }
@@ -309,5 +401,49 @@ mod tests {
             (&["HOME=/home/me"], &["nano", "/games/Moss/Game.exe"]),
         ])
         .is_empty());
+    }
+
+    #[test]
+    fn a_game_is_ready_once_its_window_opens() {
+        let games = [Game { slug: "moss".into(), exe: "/games/Moss/Moss.exe".into(), appid: "42".into(), ..Game::default() }];
+        let at = |stage| BTreeMap::from([("moss".to_owned(), stage)]);
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let ids = |id: &str| vec!["firefox".to_owned(), id.to_owned()];
+
+        for id in ["moss.exe", "steam_app_42", "wingame_moss"] {
+            let mut r = Readiness::default();
+            assert!(r.update(&games, &at(Stage::Launcher), Some(&ids("x")), start).is_empty());
+            assert!(r.update(&games, &at(Stage::Game), Some(&ids("x")), after(50)).is_empty());
+            assert!(r.waiting());
+            assert_eq!(r.update(&games, &at(Stage::Game), Some(&ids(id)), after(55)).len(), 1, "{id}");
+            // It stays ready, whatever happens to the window, until it ends.
+            assert_eq!(r.update(&games, &at(Stage::Launcher), Some(&[]), after(56)).len(), 1);
+            assert!(!r.waiting());
+            assert!(r.update(&games, &BTreeMap::new(), Some(&[]), after(57)).is_empty());
+            assert!(r.update(&games, &at(Stage::Launcher), Some(&[]), after(58)).is_empty(), "a new launch starts over");
+        }
+    }
+
+    #[test]
+    fn a_game_without_a_known_window_is_ready_after_a_while() {
+        let at = |stage| BTreeMap::from([("moss".to_owned(), stage)]);
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let mut r = Readiness::default();
+        assert!(r.update(&[], &at(Stage::Game), Some(&[]), start).is_empty());
+        assert_eq!(r.update(&[], &at(Stage::Game), Some(&[]), after(20)).len(), 1);
+        // Without a compositor to ask, the process is all there is to go by.
+        assert_eq!(Readiness::default().update(&[], &at(Stage::Game), None, start).len(), 1);
+        let mut stuck = Readiness::default();
+        assert!(stuck.update(&[], &at(Stage::Launcher), None, start).is_empty());
+        assert_eq!(stuck.update(&[], &at(Stage::Launcher), None, after(120)).len(), 1);
+    }
+
+    #[test]
+    fn reads_niris_window_list() {
+        let reply = r#"{"Ok":{"Windows":[{"id":1,"app_id":"moss.exe"},{"id":2,"app_id":null}]}}"#;
+        assert_eq!(app_ids(reply), Some(vec!["moss.exe".into()]));
+        assert_eq!(app_ids(r#"{"Err":"no"}"#), None);
     }
 }

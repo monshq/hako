@@ -160,7 +160,9 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     w.type_text("kitefall");
     w.key(Key::Enter);
     assert!(w.rt.state.is_running("kitefall"), "shown as running from the first moment");
-    let pid = |_: &State| pid_of("/games/Kitefall/Game.exe");
+    let activity = w.rt.state.activity["kitefall"];
+    assert!(activity.started.is_some() && activity.ready.is_none(), "still starting: {activity:?}");
+    let pid = |_: &State| pid_of(r"S:\games\Kitefall\Game.exe");
     w.until(|s| pid(s).is_some());
     let pid = pid(&w.rt.state).unwrap();
     // A process of its own session gets no Ctrl+C or hangup meant for this one.
@@ -173,7 +175,10 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     reopened.until(|s| s.running.contains("kitefall"));
     assert!(reopened.rt.state.launched.is_empty(), "found by looking, not by having started it");
     std::process::Command::new("kill").arg(&pid).status().unwrap();
+    let activity = reopened.rt.state.activity["kitefall"];
+    assert!(activity.started.is_none() && activity.ready.is_some(), "no launch animation for it: {activity:?}");
     reopened.until(|s| !s.is_running("kitefall"));
+    assert!(reopened.rt.state.activity.is_empty());
 }
 
 fn pid_of(program: &str) -> Option<String> {
@@ -181,4 +186,14 @@ fn pid_of(program: &str) -> Option<String> {
         let cmdline = std::fs::read(dir.path().join("cmdline")).ok()?;
         cmdline.starts_with(format!("{program}\0").as_bytes()).then(|| dir.file_name().into_string().unwrap())
     })
+}
+
+#[test]
+fn the_backdrop_waits_for_the_selection_to_rest() {
+    let mut w = Window::open();
+    w.until(|s| s.decoding.is_empty() && s.backdrop.as_ref().is_some_and(|(slug, _)| slug == "ashen-orchard"));
+    w.key(Key::Right);
+    w.key(Key::Right);
+    assert_eq!(w.rt.state.backdrop.as_ref().unwrap().0, "ashen-orchard", "still moving");
+    w.until(|s| s.backdrop.as_ref().is_some_and(|(slug, _)| slug == "cinder-salt"));
 }

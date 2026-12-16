@@ -584,7 +584,9 @@ name = "gameui"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-fx",
  "rune-kit",
+ "serde_json",
  "tempfile",
 ]
 
@@ -1618,6 +1620,17 @@ dependencies = [
  "rune-text",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "rune-fx"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e#77fbc5b60c2aaeffe11997446d6e6f74f6de1b6e"
+dependencies = [
+ "bytemuck",
+ "rune-gpu",
+ "rune-motion",
+ "rune-staging",
 ]
 
 [[package]]

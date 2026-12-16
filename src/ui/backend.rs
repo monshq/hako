@@ -5,20 +5,23 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::Waker;
 
 use crate::library::{self, Game, Library, Paths};
-use crate::process::{self, Exit, Wingame};
+use crate::process::{self, Exit, Readiness, Wingame};
 
 /// How often to look for games started or closed outside this app.
 const WATCH_EVERY: Duration = Duration::from_secs(3);
+/// The same while a game starts, when the moment it shows up matters.
+const WATCH_STARTING: Duration = Duration::from_millis(400);
 
 #[derive(Debug)]
 pub enum Event {
     Loaded(Result<Library, String>),
-    Running(BTreeSet<String>),
+    /// `ready` are the running games that also have shown up on screen.
+    Running { running: BTreeSet<String>, ready: BTreeSet<String> },
     Exited { slug: String, exit: Exit },
 }
 
@@ -32,6 +35,8 @@ pub struct Backend {
 
 enum Watch {
     Games(Vec<Game>),
+    /// Something was just launched: look often for a moment.
+    Launched,
     Now,
 }
 
@@ -77,6 +82,7 @@ impl Backend {
     pub fn launch(&self, slug: &str) {
         let (wingame, slug) = (self.wingame.clone(), slug.to_owned());
         let (reports, watcher) = (self.reports.clone(), self.watcher.clone());
+        watcher.send(Watch::Launched).ok();
         thread::spawn(move || {
             let exit = match wingame.launch(&slug) {
                 Ok(game) => game.wait(),
@@ -97,17 +103,24 @@ impl Backend {
 }
 
 fn watch(orders: &Receiver<Watch>, reports: &Reports) {
-    let (mut games, mut last) = (Vec::new(), BTreeSet::new());
+    let (mut games, mut last) = (Vec::new(), (BTreeSet::new(), BTreeSet::new()));
+    let mut readiness = Readiness::default();
+    let mut hurry_until = Instant::now();
     loop {
-        match orders.recv_timeout(WATCH_EVERY) {
+        let hurry = readiness.waiting() || Instant::now() < hurry_until;
+        match orders.recv_timeout(if hurry { WATCH_STARTING } else { WATCH_EVERY }) {
             Ok(Watch::Games(new)) => games = new,
+            Ok(Watch::Launched) => hurry_until = Instant::now() + WATCH_EVERY,
             Ok(Watch::Now) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let running = process::running(&games, Path::new("/proc"));
-        if running != last {
-            last.clone_from(&running);
-            reports.send(Event::Running(running));
+        let stages = process::running(&games, Path::new("/proc"));
+        let windows = if stages.is_empty() { None } else { process::window_app_ids() };
+        let ready = readiness.update(&games, &stages, windows.as_deref(), Instant::now());
+        let seen = (stages.into_keys().collect(), ready);
+        if seen != last {
+            last.clone_from(&seen);
+            reports.send(Event::Running { running: seen.0, ready: seen.1 });
         }
     }
 }

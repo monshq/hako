@@ -1,6 +1,8 @@
 //! The window: its state, what input does to it, and how it starts.
 
+mod backdrop;
 mod backend;
+mod effects;
 mod scenes;
 mod view;
 
@@ -39,6 +41,14 @@ pub struct State {
     launched: BTreeSet<String>,
     /// Seen running, however started.
     running: BTreeSet<String>,
+    /// When each running game started and showed up, for the effects around its cover.
+    activity: HashMap<String, Activity>,
+    /// The blurred cover behind the grid, and its game.
+    backdrop: Option<(String, Image)>,
+    /// When the selection last moved to another game; the backdrop follows once it rests.
+    moved: f64,
+    /// The window's clock, as of the last frame.
+    now: f64,
     /// Newest last, one per game.
     notices: Vec<Notice>,
     log: Option<LogWindow>,
@@ -46,6 +56,19 @@ pub struct State {
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
 }
+
+/// Moments on the window's clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Activity {
+    /// When it was launched from this window; `None` for games found running.
+    started: Option<f64>,
+    /// When it showed up on screen.
+    ready: Option<f64>,
+}
+
+/// How long the selection rests before the backdrop follows, so it doesn't flicker through every
+/// cover while an arrow key is held.
+const BACKDROP_REST: f64 = 0.12;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Load {
@@ -86,6 +109,10 @@ impl State {
             columns: Cell::new(1),
             launched: BTreeSet::new(),
             running: BTreeSet::new(),
+            activity: HashMap::new(),
+            backdrop: None,
+            moved: f64::MIN,
+            now: 0.0,
             notices: Vec::new(),
             log: None,
             log_text: AnsiLog::new(),
@@ -107,6 +134,43 @@ impl State {
 
     fn is_running(&self, slug: &str) -> bool {
         self.launched.contains(slug) || self.running.contains(slug)
+    }
+
+    /// Brings `activity` in line with what runs, after either set changed. `ready` are the games
+    /// seen on screen.
+    fn track_activity(&mut self, ready: &BTreeSet<String>) {
+        let (launched, running, now) = (&self.launched, &self.running, self.now);
+        self.activity.retain(|slug, _| launched.contains(slug) || running.contains(slug));
+        for slug in launched {
+            self.activity.entry(slug.clone()).or_insert(Activity { started: Some(now), ready: None });
+        }
+        for slug in running {
+            let a = self.activity.entry(slug.clone()).or_insert(Activity { started: None, ready: Some(now) });
+            if ready.contains(slug) {
+                a.ready.get_or_insert(now);
+            }
+        }
+    }
+
+    /// Follows the selection with the backdrop. Returns whether it changed.
+    fn update_backdrop(&mut self, tx: &mut Tx) -> bool {
+        let selected = self.selected_game().map(|g| g.slug.clone());
+        if self.backdrop.as_ref().map(|(slug, _)| slug) == selected.as_ref() {
+            return false;
+        }
+        let rest = self.moved + BACKDROP_REST - self.now;
+        if rest > 0.0 && self.backdrop.is_some() {
+            tx.wake_after(std::time::Duration::from_secs_f64(rest));
+            return false;
+        }
+        let Some(slug) = selected else { return self.backdrop.take().is_some() };
+        if self.decoding.contains(&slug) {
+            return false;
+        }
+        let blurred = self.cover(&slug).zip(self.images.as_ref()).and_then(|(c, images)| backdrop::blurred(c, images));
+        let had = self.backdrop.is_some();
+        self.backdrop = blurred.map(|image| (slug, image));
+        had || self.backdrop.is_some()
     }
 
     fn has_failed(&self, slug: &str) -> bool {
@@ -166,8 +230,9 @@ impl State {
 
     fn filter_changed(&mut self, tx: &mut Tx) {
         self.selected = 0;
+        self.moved = self.now;
         self.refilter();
-        tx.instant();
+        tx.animated(); // Typing snaps otherwise.
         tx.scroll_to_instant(view::GRID, 0.0, 0.0);
     }
 
@@ -200,12 +265,14 @@ impl State {
             return;
         }
         self.selected = index.min(self.visible.len() - 1);
+        self.moved = self.now;
         tx.scroll_into_view_in(view::GRID, view::row_key(self.selected / self.columns.get()));
     }
 
     fn select_slug(&mut self, slug: &str) {
         if let Some(i) = self.visible.iter().position(|&i| self.library.games[i].slug == slug) {
             self.selected = i;
+            self.moved = self.now;
         }
     }
 
@@ -224,6 +291,7 @@ impl State {
         if let Some(backend) = &self.backend {
             self.launched.insert(slug.to_owned());
             backend.launch(slug);
+            self.track_activity(&BTreeSet::new());
         }
     }
 
@@ -236,6 +304,7 @@ impl State {
     fn exited(&mut self, slug: String, exit: Exit) {
         self.launched.remove(&slug);
         self.running.remove(&slug); // The watcher puts it back if something of it still runs.
+        self.activity.remove(&slug);
         self.notices.retain(|n| n.slug != slug);
         if let Exit::Failed { title, reason } = exit {
             let name = self.library.get(&slug).map_or(slug.as_str(), |g| &g.name);
@@ -287,17 +356,25 @@ impl State {
             // A failed reload keeps the games already shown.
             Event::Loaded(Err(_)) if self.load == Load::Ready => return false,
             Event::Loaded(Err(e)) => self.load = Load::Failed(e),
-            Event::Running(running) => self.running = running,
+            Event::Running { running, ready } => {
+                self.running = running;
+                self.track_activity(&ready);
+            }
             Event::Exited { slug, exit } => self.exited(slug, exit),
         }
         true
     }
 }
 
-fn poll(s: &mut State, _: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    s.now = now;
     let mut changed = s.covers_arrived();
     while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
         changed |= s.handle(event);
+    }
+    changed |= s.update_backdrop(tx);
+    if changed {
+        tx.animated(); // What no input caused snaps otherwise.
     }
     changed
 }
@@ -378,6 +455,9 @@ fn app(paths: Paths, wingame: Wingame) -> App<State> {
         .on_key_capture(on_key_capture)
         // Configs change in the terminal, so coming back is when to look.
         .on_focus(|s, focused, _| if focused { s.reload() })
+        .compositor(effects::Effects::default())
+        // Enough for arcs and breathing; whatever follows a key or the pointer runs at full rate.
+        .ambient_fps(60.0)
 }
 
 pub fn run() {

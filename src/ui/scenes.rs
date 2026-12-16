@@ -18,6 +18,16 @@ pub(super) const SCENES: &[Scene] = &[
     ("running", |s| {
         load(s);
         s.running.extend(s.visible.iter().take(2).map(|&i| s.library.games[i].slug.clone()));
+        s.track_activity(&s.running.clone());
+    }),
+    // Launched at 0 s and on screen at 2.5 s, to watch the whole sequence.
+    ("launching", |s| {
+        load(s);
+        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
+        s.track_activity(&Default::default());
+        for activity in s.activity.values_mut() {
+            activity.ready = Some(2.5);
+        }
     }),
     ("failed", failed),
     ("failed-log", |s| {
