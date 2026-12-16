@@ -35,6 +35,9 @@ use popup::Popup;
 const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
 const _: () = assert!(view::CELL_MAX * 2.0 <= crate::curate::MIN_COVER_WIDTH as f32);
 
+/// What the desktop knows the window by; the .desktop file has the same.
+const APP_ID: &str = "hako";
+
 pub struct State {
     backend: Option<Backend>,
     images: Option<ImageCache>,
@@ -742,7 +745,7 @@ fn app(launcher: Launcher, runner: Runner) -> App<State> {
         ..AppSpec::new("Games", (1180.0, 800.0), State::new, view::view)
     };
     App::new(spec)
-        .app_id("hako")
+        .app_id(APP_ID)
         .on_key_capture(on_key_capture)
         // Configs change in the terminal, so coming back is when to look.
         .on_focus(|s, focused, _| if focused { s.reload() })

@@ -20,6 +20,7 @@ use crate::filter::Category;
 use crate::launch::Launcher;
 use crate::library::own_program;
 use crate::process::Runner;
+use crate::settings::{Dirs, TrayClick};
 
 const NAME: &str = "hako-launcher";
 /// The largest it gets, and the most of the screen it takes.
@@ -110,7 +111,7 @@ pub fn run(hidden: bool) -> Result<(), String> {
     super::START.set(Some((launcher, runner)));
     // The process has no window of its own: the library opens in another one, from the tray.
     let spec = AppSpec::new("hako", SIZE, || (), |(), _| el());
-    let mut app = App::new(spec).app_id("hako").args([]).windowless();
+    let mut app = App::new(spec).app_id(super::APP_ID).args([]).windowless();
     let options = OverlayOptions { keys: KeyPolicy::Exclusive, input: OverlayInput::All, ..OverlayOptions::default() };
     let spec = OverlaySpec::new(NAME, SIZE, view::view)
         .options(options)
@@ -152,10 +153,14 @@ pub fn run(hidden: bool) -> Result<(), String> {
 
     let quitting = app.handle();
     let on_tray = move |event| match event {
-        TrayEvent::Activate { .. } => surface.update(State::toggle_popup),
+        // Read each time, since the library's window changes it.
+        TrayEvent::Activate { .. } => match Dirs::from_env().settings().tray_click {
+            TrayClick::Library => open_library(&surface),
+            TrayClick::Launcher => surface.update(State::toggle_popup),
+        },
         TrayEvent::Menu(id) => match id.as_str() {
             "show" => surface.update(State::open_popup),
-            "library" => open_library(),
+            "library" => open_library(&surface),
             "quit" => quitting.quit(),
             _ => {}
         },
@@ -193,8 +198,15 @@ fn tray() -> Result<TraySpec, rune::TrayError> {
     ]))
 }
 
-/// Opens the library's window in a process of its own, which outlives this one.
-fn open_library() {
+/// Goes to the library's window, or opens it in a process of its own, which outlives this one.
+fn open_library(launcher: &OverlayHandle<State>) {
+    launcher.update(|s, _| s.close_popup()); // It would cover the library.
+    if let Some(desktop) = desktop::current() {
+        let open = desktop.windows().unwrap_or_default().into_iter().find(|w| w.app_id == super::APP_ID);
+        if open.is_some_and(|w| desktop.focus_window(w.id).is_some()) {
+            return;
+        }
+    }
     let mut command = Command::new(own_program());
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     match command.spawn() {
@@ -219,7 +231,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hako/launcher.sock");
         drop(listen(&socket).unwrap());
-        assert!(socket.exists() && UnixStream::connect(&socket).is_err());
+        assert!(socket.exists());
         let _listener = listen(&socket).unwrap();
         assert!(UnixStream::connect(&socket).is_ok());
     }

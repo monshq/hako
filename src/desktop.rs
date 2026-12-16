@@ -22,6 +22,7 @@ pub trait Desktop: Send {
     fn workspaces(&self) -> Option<Vec<String>>;
     /// The size of the screen in use, in points.
     fn screen(&self) -> Option<(f32, f32)>;
+    fn focus_window(&self, window: u64) -> Option<()>;
     /// Moves a window, and switches to it if `follow`.
     fn move_window(&self, window: u64, workspace: &str, follow: bool) -> Option<()>;
 }
@@ -80,9 +81,13 @@ impl Desktop for Niri {
         self.ask(&json!({ "Action": { "MoveWindowToWorkspace":
             { "window_id": window, "reference": reference, "focus": follow } } }))?;
         if follow {
-            self.ask(&json!({ "Action": { "FocusWindow": { "id": window } } }))?;
+            self.focus_window(window)?;
         }
         Some(())
+    }
+
+    fn focus_window(&self, window: u64) -> Option<()> {
+        self.ask(&json!({ "Action": { "FocusWindow": { "id": window } } })).map(drop)
     }
 }
 

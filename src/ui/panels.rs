@@ -22,7 +22,7 @@ use crate::launch::{is_native, window_id};
 use crate::library::Game;
 use crate::proton::Step;
 use crate::playtime::{self, Records};
-use crate::settings::{Agent, GameFolder, Llm};
+use crate::settings::{Agent, GameFolder, Llm, TrayClick};
 use crate::uninstall::{self, Choice, Plan};
 
 pub(super) enum Panel {
@@ -496,7 +496,7 @@ fn note(k: &Kit, words: &str) -> El {
 
 fn settings(s: &State, desk: &Desk, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
     let mut menus = Vec::new();
-    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, desk, k)).child(llm_section(s, desk, k, &mut menus)).child(proton_section(s, k));
+    let body = col().w_full().gap(28.0).child(workspaces(s, desk, k)).child(library_section(s, desk, k)).child(launcher_section(s, k)).child(llm_section(s, desk, k, &mut menus)).child(proton_section(s, k));
     let close = Button::new("Close").variant(ButtonVariant::Contrast).on_press(|s: &mut State| s.panel = None).build(k);
     dialog("settings-panel", "Settings", size, (640.0, 760.0), body)
         .footer(row().w_full().justify_end().child(close))
@@ -602,6 +602,20 @@ fn library_section(s: &State, desk: &Desk, k: &Kit) -> El {
         });
     };
     section.child(buttons.child(Button::new("Import playtime from Lutris").on_press(import).build(k)))
+}
+
+fn launcher_section(s: &State, k: &Kit) -> El {
+    const CLICKS: [(TrayClick, &str); 2] = [(TrayClick::Library, "The library"), (TrayClick::Launcher, "The launcher")];
+    let current = CLICKS.iter().position(|(click, _)| *click == s.settings.tray_click);
+    let control = SegmentedControl::new(&CLICKS.map(|(_, label)| label), current)
+        .key("tray-click")
+        .label("A click on the tray icon opens")
+        .fit()
+        .on_pick(|s: &mut State, i, _: &mut Tx| s.change_settings(|s| s.tray_click = CLICKS[i].0))
+        .build(k);
+    let words = "“hako launcher” shows the games above all windows and keeps a tray icon, whose menu opens either.";
+    let field = Field::new().label("A click on the tray icon opens").control(row().child(control));
+    section(k, "Launcher").child(note(k, words)).child(field.build(k))
 }
 
 fn llm_section(s: &State, desk: &Desk, k: &Kit, menus: &mut Vec<El>) -> El {

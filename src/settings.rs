@@ -18,6 +18,15 @@ pub enum Sort {
     Size,
 }
 
+/// What a click on the tray icon opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrayClick {
+    #[default]
+    Library,
+    Launcher,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -26,6 +35,7 @@ pub struct Settings {
     /// Whether to switch to that workspace when a game opens.
     pub follow: bool,
     pub sort: Sort,
+    pub tray_click: TrayClick,
     /// Where each game's Wine prefix goes.
     pub prefixes: PathBuf,
     /// Folders whose subfolders are games, for finding new ones.
@@ -65,6 +75,7 @@ impl Default for Settings {
             workspace: None,
             follow: true,
             sort: Sort::Name,
+            tray_click: TrayClick::Library,
             prefixes: home.join("Games/prefixes"),
             game_folders: Vec::new(),
             llm: None,
@@ -124,7 +135,7 @@ mod tests {
         let paths = Paths { configs: dir.path().into(), cache: dir.path().into() };
         let dirs = Dirs { paths, data: dir.path().join("data"), config: dir.path().join("config") };
         assert_eq!(dirs.settings(), Settings::default());
-        let settings = Settings { workspace: Some("game".into()), sort: Sort::Recent, ..Settings::default() };
+        let settings = Settings { workspace: Some("game".into()), sort: Sort::Recent, tray_click: TrayClick::Launcher, ..Settings::default() };
         dirs.save(&settings).unwrap();
         assert_eq!(dirs.settings(), settings);
         fs::write(dirs.config.join("settings.json"), r#"{"follow": false, "later": 1}"#).unwrap();
