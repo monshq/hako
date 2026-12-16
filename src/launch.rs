@@ -437,6 +437,10 @@ mod tests {
         fn workspaces(&self) -> Option<Vec<String>> {
             None
         }
+        fn screen(&self) -> Option<(f32, f32)> {
+            None
+        }
+
         fn move_window(&self, window: u64, workspace: &str, follow: bool) -> Option<()> {
             self.0.lock().unwrap().push((window, workspace.into(), follow));
             Some(())

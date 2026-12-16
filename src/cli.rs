@@ -16,6 +16,8 @@ use crate::settings::{Dirs, GameFolder};
 
 const HELP: &str = "\
 hako                        open the library
+hako launcher [--hidden]    show the launcher above all windows, or hide it again; it stays in the
+                            background (--hidden: start it there, without showing it)
 hako run <slug> [args...]   start a game and wait for it
 hako stop <slug>            end a running game
 hako list                   show every game, with its playtime
@@ -58,6 +60,8 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
     let done = |result: Result<(), String>| result.map(|()| 0);
     let launcher = Launcher::from_env;
     Some(match (command.as_str(), rest) {
+        ("launcher", []) => done(crate::ui::run_launcher(false)),
+        ("launcher", [hidden]) if hidden == "--hidden" => done(crate::ui::run_launcher(true)),
         ("run", [slug, extra @ ..]) => launcher().run(slug, extra),
         ("stop" | "kill", [slug]) => done(launcher().stop(slug)),
         ("list", []) => done(list()),

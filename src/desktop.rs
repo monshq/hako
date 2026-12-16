@@ -20,6 +20,8 @@ pub trait Desktop: Send {
     fn windows(&self) -> Option<Vec<Window>>;
     /// Workspaces with a name of their own, which is all that can be relied on to stay.
     fn workspaces(&self) -> Option<Vec<String>>;
+    /// The size of the screen in use, in points.
+    fn screen(&self) -> Option<(f32, f32)>;
     /// Moves a window, and switches to it if `follow`.
     fn move_window(&self, window: u64, workspace: &str, follow: bool) -> Option<()>;
 }
@@ -65,6 +67,12 @@ impl Desktop for Niri {
             .collect();
         named.sort();
         Some(named.into_iter().map(|(_, name)| name).collect())
+    }
+
+    fn screen(&self) -> Option<(f32, f32)> {
+        let reply = self.ask(&json!("FocusedOutput"))?;
+        let logical = &reply["FocusedOutput"]["logical"];
+        Some((logical["width"].as_f64()? as f32, logical["height"].as_f64()? as f32))
     }
 
     fn move_window(&self, window: u64, workspace: &str, follow: bool) -> Option<()> {

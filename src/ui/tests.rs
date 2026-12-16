@@ -512,3 +512,68 @@ fn effects_keep_the_time_of_launches_however_long_the_window_rested() {
     let since = effects::clock(&w.rt) - ready;
     assert!((0.0..1.0).contains(&since), "{since}");
 }
+
+/// The launcher as it is while open, without a surface. Like the surface it has no key capture of
+/// its own, so the view has to see to that.
+fn launcher() -> Window {
+    let (launcher, runner, dir) = parts();
+    START.set(Some((launcher, runner)));
+    let spec = AppSpec { setup: Some(begin), poll: Some(poll), on_key: Some(on_key), ..AppSpec::new("", (1080.0, 720.0), State::new, view::view) };
+    let mut w = Window { rt: App::new(spec).headless_runtime((1080.0, 720.0), Env::new(true, 1.0)), _dir: dir };
+    w.until(|s| s.load == Load::Ready && !s.played.is_empty());
+    w.rt.state.popup = Some(Popup::default());
+    w.rt.update(|s, tx| s.open_popup(tx));
+    w.rt.frame(1.0 / 60.0);
+    w
+}
+
+fn is_open(s: &State) -> bool {
+    s.popup.as_ref().is_some_and(|p| p.open)
+}
+
+#[test]
+fn the_launcher_starts_a_game_with_one_click_and_goes_once_it_runs() {
+    let mut w = launcher();
+    let (x, y) = w.rt.find("game-cinder-salt").unwrap();
+    for _ in 0..2 {
+        w.rt.pointer_move(x, y);
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_up(x, y);
+        w.rt.frame(1.0 / 60.0);
+        assert!(w.rt.state.is_running("cinder-salt") && is_open(&w.rt.state), "stays while the game starts");
+        assert!(w.rt.state.notices.is_empty(), "a double click is as good as one");
+    }
+    // Sent by hand, since a window that never opens takes a while to give up on.
+    let games = || BTreeSet::from(["cinder-salt".to_owned()]);
+    w.rt.state.handle(Event::Running { running: games(), ready: BTreeSet::new() });
+    assert!(is_open(&w.rt.state));
+    w.rt.state.handle(Event::Running { running: games(), ready: games() });
+    assert!(!is_open(&w.rt.state));
+    let pid = |_: &State| pid_of(r"S:\games\Cinder & Salt\Game.exe");
+    w.until(|s| pid(s).is_some());
+    std::process::Command::new("kill").arg(pid(&w.rt.state).unwrap()).status().unwrap();
+}
+
+#[test]
+fn the_launcher_stays_to_tell_about_a_failure() {
+    let mut w = launcher();
+    w.type_text("broken compass");
+    w.key(Key::Enter);
+    w.until(|s| !s.notices.is_empty());
+    assert!(is_open(&w.rt.state) && w.rt.state.popup.as_ref().unwrap().waiting.is_none());
+}
+
+#[test]
+fn escape_closes_the_launcher_even_with_a_search() {
+    let mut w = launcher();
+    w.type_text("harbor");
+    w.key(Key::Right);
+    assert_eq!(w.rt.state.selected, 1, "arrows move in the grid, not in the search");
+    w.key(Key::Escape);
+    assert!(!is_open(&w.rt.state));
+    // The next time starts afresh.
+    w.rt.update(|s, tx| s.open_popup(tx));
+    w.rt.frame(1.0 / 60.0);
+    assert!(is_open(&w.rt.state) && w.rt.state.search.text.is_empty());
+    assert_eq!(w.rt.state.visible.len(), 23);
+}

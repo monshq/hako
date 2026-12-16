@@ -115,6 +115,25 @@ A launched cover crackles with electricity while Proton gets ready, and glows on
 is open (asked from niri; without a window to match, 20 seconds after the game's process appears, and
 at the latest after two minutes).
 
+## The launcher
+
+`hako launcher` shows the games above whatever is on the screen, fullscreen windows included. One click
+(or Enter) starts a game, and the launcher goes away once the game is there. If it fails to start, the
+launcher stays and says why. Escape, a click outside or the same command again hide it.
+
+It keeps running in the background, so it opens at once the next time. The tray icon shows it too, and
+its menu opens the library or quits. For niri:
+
+```kdl
+spawn-at-startup "hako" "launcher" "--hidden"
+
+binds {
+    Mod+G hotkey-overlay-title="Games" { spawn "hako" "launcher"; }
+}
+```
+
+It needs a compositor with layer-shell, which GNOME isn't.
+
 ## Fixing titles and covers with an LLM
 
 The binary carries its own instructions, so an agent needs nothing else:
@@ -163,7 +182,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/cli.rs` is the commands, and `src/llm.md` what an LLM is told.
 - `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is the grid, `panels.rs`
   the settings and the game page, `effects.rs` the light around covers, `backdrop.rs` the blurred
-  picture behind them.
+  picture behind them, `popup.rs` the launcher with its tray icon.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To
 move it, change every `rev`, compare `[patch.crates-io]` with Rune's own, and open a real window:

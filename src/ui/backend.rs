@@ -232,6 +232,12 @@ impl Backend {
         &self.launcher
     }
 
+    /// Takes over the settings as they are on disk, where another window may have changed them.
+    pub fn read_settings(&mut self) -> Settings {
+        self.launcher.settings = self.launcher.dirs.settings();
+        self.launcher.settings.clone()
+    }
+
     pub fn change_settings(&mut self, settings: &Settings) -> std::io::Result<()> {
         self.launcher.settings.clone_from(settings);
         self.launcher.dirs.save(settings)

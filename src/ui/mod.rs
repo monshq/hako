@@ -4,6 +4,7 @@ mod backdrop;
 mod backend;
 mod effects;
 mod panels;
+mod popup;
 mod scenes;
 mod spinner;
 mod view;
@@ -27,6 +28,8 @@ use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
 use backend::{Backend, Event};
 use panels::{Panel, Review};
+pub use popup::run as run_launcher;
+use popup::Popup;
 
 /// Covers are decoded once at this size in points, for a 2x display; cells never grow past it.
 const COVER_DECODE: [f32; 2] = [view::CELL_MAX, view::CELL_MAX / view::COVER_RATIO];
@@ -84,6 +87,8 @@ pub struct State {
     snap: bool,
     /// A snapshot scene set the state up: leave it as it is.
     frozen: bool,
+    /// Set in the launcher, which is for starting games and nothing else.
+    popup: Option<Popup>,
 }
 
 /// What the settings show about installing GE-Proton.
@@ -189,6 +194,7 @@ impl State {
             log_text: AnsiLog::new(),
             snap: false,
             frozen: false,
+            popup: None,
         }
     }
 
@@ -373,6 +379,9 @@ impl State {
 
     fn launch(&mut self, slug: &str) {
         let Some(name) = self.library.get(slug).map(|g| g.name.clone()) else { return };
+        if self.popup.is_some() && self.activity.get(slug).is_some_and(|a| a.ready.is_none()) {
+            return; // The second click of a double one.
+        }
         self.notices.retain(|n| n.slug != slug);
         if self.is_running(slug) {
             self.tell(slug, format!("{name} is already running"));
@@ -381,6 +390,9 @@ impl State {
         if let Some(backend) = &self.backend {
             self.launched.insert(slug.to_owned());
             backend.launch(slug);
+            if let Some(popup) = &mut self.popup {
+                popup.waiting = Some(slug.to_owned());
+            }
             self.track_activity(&BTreeSet::new());
         }
     }
@@ -426,6 +438,9 @@ impl State {
         self.launched.remove(&slug);
         self.running.remove(&slug); // The watcher puts it back if something of it still runs.
         self.activity.remove(&slug);
+        if let Some(popup) = &mut self.popup {
+            popup.waiting.take_if(|waiting| *waiting == slug);
+        }
         self.notices.retain(|n| n.slug != slug);
         if let Exit::Failed { title, reason } = exit {
             let name = self.library.get(&slug).map_or(slug.as_str(), |g| &g.name);
@@ -522,6 +537,10 @@ impl State {
             Event::Running { running, ready } => {
                 self.running = running;
                 self.track_activity(&ready);
+                let waiting = self.popup.as_ref().and_then(|p| p.waiting.as_ref());
+                if waiting.is_some_and(|slug| ready.contains(slug)) {
+                    self.close_popup();
+                }
             }
             Event::Exited { slug, exit } => self.exited(slug, exit),
             Event::Played(played) if played == self.played => return false,
@@ -609,6 +628,15 @@ fn on_key_capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.log.is_some() || s.panel.is_some() || s.menu.is_some() {
         return false; // Dialogs and menus handle their own keys.
     }
+    if s.popup.is_some() {
+        if ev.key == Key::Escape {
+            s.close_popup();
+            return true;
+        }
+        if ev.is_command('e') {
+            return true; // Settings are for the library's window.
+        }
+    }
     if ev.is_command('e') {
         if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
             s.open_game(&slug);
@@ -665,17 +693,20 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+// `AppSpec::setup` can't capture, so what it needs waits here.
+thread_local!(static START: Cell<Option<(Launcher, Runner)>> = const { Cell::new(None) });
+
+fn begin(s: &mut State, waker: Waker) {
+    if let Some((launcher, runner)) = START.take() {
+        s.start(launcher, runner, waker);
+    }
+}
+
 fn app(launcher: Launcher, runner: Runner) -> App<State> {
-    // `AppSpec::setup` can't capture, so the state carries what it needs until then.
-    thread_local!(static START: Cell<Option<(Launcher, Runner)>> = const { Cell::new(None) });
     START.set(Some((launcher, runner)));
     let spec = AppSpec {
         min_size: Some((360.0, 320.0)),
-        setup: Some(|s: &mut State, waker| {
-            if let Some((launcher, runner)) = START.take() {
-                s.start(launcher, runner, waker);
-            }
-        }),
+        setup: Some(begin),
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: scenes::SCENES,
@@ -694,9 +725,13 @@ fn app(launcher: Launcher, runner: Runner) -> App<State> {
 pub fn run() {
     let launcher = Launcher::from_env();
     let runner = Runner::from_env(launcher.dirs.paths.clone());
+    limit_gpu_cache();
+    app(launcher, runner).run();
+}
+
+fn limit_gpu_cache() {
     // Covers that scroll out stay on the GPU, so scrolling back uploads nothing.
     ImageCache::set_gpu_budget(Some(rune::GpuBudget { resident: 256 << 20, volatile: 0 }));
-    app(launcher, runner).run();
 }
 
 #[cfg(test)]

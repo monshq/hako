@@ -24,6 +24,8 @@ pub(super) const COVER_RATIO: f32 = 3.0 / 4.0;
 const CELL_MIN: f32 = 160.0;
 pub(super) const CELL_MAX: f32 = 240.0;
 pub(super) const RADIUS: f32 = 10.0;
+/// The launcher's corners.
+const POPUP_RADIUS: f32 = 16.0;
 const GAP: f32 = 18.0;
 const PAD: f32 = 24.0;
 const TITLE: f32 = 54.0;
@@ -74,10 +76,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Load::Ready if s.visible.is_empty() => no_games(s, &k),
         Load::Ready => grid(s, width, &k),
     });
-    el().w_full()
-        .h_full()
-        .fill(k.c.bg_base)
-        .preserve_focus_on_press(true)
+    let mut root = el().w_full().h_full().fill(k.c.bg_base);
+    if s.popup.is_some() {
+        // There's no window around it to give it a shape, or to hear keys before the search does.
+        root = root.radius(POPUP_RADIUS).clip_rounded(POPUP_RADIUS).border(1.0, k.c.border_base).on_key_preview(super::on_key_capture);
+    }
+    root.preserve_focus_on_press(true)
         // Dialogs close off only what's in the stage, so notices stay usable above them.
         .child(el().key(STAGE).w_full().h_full().children(backdrop(s, &k)).child(page).children(layer))
         .child(notices(s, &k))
@@ -132,6 +136,9 @@ fn header(s: &State, width: f32, k: &Kit) -> El {
     let running = s.library.games.iter().filter(|g| s.category.contains(g) && s.is_running(&g.slug)).count();
     if running > 0 {
         bar = bar.child(Badge::new(format!("{running} running")).variant(BadgeVariant::Success).build(k).key("running-count"));
+    }
+    if s.popup.is_some() {
+        return bar;
     }
     bar.child(
         Button::new("Add game").variant(ButtonVariant::Ghost).on_press(panels::add_game).build(k).key("add-game"),
@@ -258,7 +265,7 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
     }
     let facts = facts.join(" · ");
     let (select, launch, menu) = (game.slug.clone(), game.slug.clone(), game.slug.clone());
-    col()
+    let cell = col()
         .key(format!("game-{}", game.slug))
         .matched(format!("game-{}", game.slug))
         .matched_in_place()
@@ -276,7 +283,6 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
                 tx.live_only();
             }
         })
-        .on_double_press(move |s: &mut State| s.launch(&launch))
         .on_secondary_press(move |s: &mut State, at, _: &mut Tx| {
             s.select_slug(&menu);
             s.menu = Some((menu.clone(), at));
@@ -292,7 +298,12 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         )
         .child(
             text(facts).w_full().mt(-10.0).truncate().align(Align::Center).font(k.ty.small).color(k.c.text_faint),
-        )
+        );
+    if s.popup.is_some() {
+        cell.on_press(move |s: &mut State| s.launch(&launch))
+    } else {
+        cell.on_double_press(move |s: &mut State| s.launch(&launch))
+    }
 }
 
 /// What a right click on a game offers.
@@ -311,17 +322,18 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
     } else {
         item("Play", |s, slug, _| s.launch(slug))
     };
-    Menu::new("game-menu")
-        .label("Game")
-        .open(true)
-        .at(at.x, at.y)
-        .item(play)
+    let menu = Menu::new("game-menu").label("Game").open(true).at(at.x, at.y).item(play).on_close(|s: &mut State| s.menu = None);
+    if s.popup.is_some() {
+        // The rest opens windows, which would be under the launcher, or is the library's business.
+        menu.build(k, layer);
+        return;
+    }
+    menu
         .item(item("Show in file manager", |s, slug, tx| s.show_folder(slug, tx)))
         .item(item("Show save files", |s, slug, tx| s.show_saves(slug, tx)).disabled(!has_saves))
         .item(item("Settings…", |s, slug, _| s.open_game(slug)).shortcut("Ctrl+E"))
         .separator()
         .item(item("Uninstall…", |s, slug, _| s.open_uninstall(slug)).danger(true).disabled(s.is_running(slug)))
-        .on_close(|s: &mut State| s.menu = None)
         .build(k, layer);
 }
 
@@ -430,7 +442,7 @@ fn log_dialog(s: &State, log: &LogWindow, (width, height): (f32, f32), k: &Kit, 
         .height(height - 106.0)
         .build(s, k);
     let mut buttons = row().w_full().gap(8.0).justify_end();
-    if let Some(path) = log.path.clone() {
+    if let Some(path) = log.path.clone().filter(|_| s.popup.is_none()) {
         let open = move |s: &mut State, tx: &mut Tx| {
             if let Err(e) = tx.open_path(&path) {
                 s.log_text.push(&format!("\nCouldn't open the file: {e}\n"));

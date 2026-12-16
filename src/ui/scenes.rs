@@ -1,7 +1,7 @@
 //! States for headless snapshots (`--scene NAME`). They load whatever library the environment
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
-use super::{Load, Models, ProtonUpdate, Notice, State};
+use super::{Load, Models, ProtonUpdate, Notice, Popup, State};
 use crate::discover::Model;
 use crate::filter::Category;
 use crate::library;
@@ -20,6 +20,10 @@ pub(super) const SCENES: &[Scene] = &[
         load(s);
     }),
     ("search", |s| search(s, "harbor")),
+    ("launcher", |s| {
+        s.popup = Some(Popup::default());
+        load(s);
+    }),
     ("no-results", |s| search(s, "zzzz")),
     ("running", |s| {
         load(s);

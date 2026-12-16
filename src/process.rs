@@ -27,6 +27,11 @@ fn stopped(code: i32) -> bool {
     STOP_SIGNALS.iter().any(|s| code == 128 + s)
 }
 
+/// Where things go that only matter until the next login.
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("hako")
+}
+
 #[derive(Clone, Debug)]
 pub struct Runner {
     command: OsString,
@@ -41,8 +46,7 @@ impl Runner {
     }
 
     pub fn from_env(paths: Paths) -> Runner {
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        Runner::new(crate::library::run_command(), paths, runtime.join("hako"))
+        Runner::new(crate::library::run_command(), paths, runtime_dir())
     }
 
     /// Starts `<command> run <slug>` in its own session, so neither closing this app nor Ctrl+C in
