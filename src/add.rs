@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::folders::{self, Found};
 use crate::launch::Launcher;
 use crate::library::{self, Game};
 use crate::settings::GameFolder;
@@ -41,7 +42,7 @@ pub fn slugify(name: &str) -> String {
 }
 
 /// A folder's name as a title: "Some.Game_v1 (GOG)" becomes "Some Game v1".
-fn title(folder: &str) -> String {
+pub(crate) fn title(folder: &str) -> String {
     let mut name = folder.to_owned();
     while let Some((open, close)) = name.find('(').and_then(|o| Some((o, o + name[o..].find(')')?))) {
         name.replace_range(open..=close, "");
@@ -91,11 +92,13 @@ fn guess_exe(dir: &Path) -> Option<PathBuf> {
         let alike = name.contains(&start(&folder)) || folder.contains(&start(&name));
         megabytes + if alike { 10_000 } else { 0 } - depth * 2_000
     };
-    let game = |f: &PathBuf| {
-        let name = lower_name(f);
-        has_extension(f, "exe") && !name.starts_with("7z") && !NOT_GAMES.iter().any(|n| name.contains(n))
-    };
-    files(dir, 5).into_iter().filter(game).max_by_key(score)
+    files(dir, 5).into_iter().filter(|f| is_game_program(f)).max_by_key(score)
+}
+
+/// Whether a file could be what starts a game, going by its name.
+pub(crate) fn is_game_program(file: &Path) -> bool {
+    let name = lower_name(file);
+    has_extension(file, "exe") && !name.starts_with("7z") && !NOT_GAMES.iter().any(|n| name.contains(n))
 }
 
 fn has_extension(file: &Path, extension: &str) -> bool {
@@ -180,6 +183,19 @@ impl Launcher {
         Ok(Added::New(slug))
     }
 
+    /// Registers every new game in a folder that's named after a game or a series of them.
+    pub fn add_all(&self, dir: &Path, category: Option<&str>, known: &[Game]) -> Result<Vec<Added>, String> {
+        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let found = folders::games_in(&dir);
+        let category = category.map(str::to_owned);
+        if found.len() < 2 {
+            // `add` also knows games that folders don't show, such as ones with only a script.
+            return Ok(vec![self.add(&New { dir, category, ..New::default() }, known)?]);
+        }
+        let new = |f: Found| New { dir: f.dir, name: Some(f.title), category: category.clone(), exe: None };
+        found.into_iter().map(|f| self.add(&new(f), known)).collect()
+    }
+
     /// Registers every new game in the subfolders of `folder`. Returns the new slugs, and what went
     /// wrong with which folder.
     pub fn scan(&self, folder: &GameFolder) -> Result<(Vec<String>, Vec<String>), String> {
@@ -189,9 +205,11 @@ impl Launcher {
         dirs.sort();
         let (mut added, mut problems) = (Vec::new(), Vec::new());
         for dir in dirs {
-            match self.add(&New { dir, category: folder.category.clone(), ..New::default() }, &known) {
-                Ok(Added::New(slug)) => added.push(slug),
-                Ok(Added::Known(_)) => {}
+            match self.add_all(&dir, folder.category.as_deref(), &known) {
+                Ok(games) => added.extend(games.into_iter().filter_map(|g| match g {
+                    Added::New(slug) => Some(slug),
+                    Added::Known(_) => None,
+                })),
                 Err(problem) => problems.push(problem),
             }
         }
@@ -391,6 +409,20 @@ mod tests {
         ]);
         assert!(s.add(games.join("Wrapped")).exe.ends_with("steamclient_loader_x64.exe"));
         assert!(s.add(games.join("Tale")).exe.ends_with("Tale.sh"));
+    }
+
+    #[test]
+    fn scanning_finds_each_game_of_a_series_also_after_the_first() {
+        let s = Setup::new();
+        let games = s.files(&[("Moss/Week 1/Moss/moss.exe", ""), ("Iron/Iron/iron.exe", "")]);
+        let folder = GameFolder { path: games.clone(), category: Some("Puzzle".into()) };
+        assert_eq!(s.launcher.scan(&folder).unwrap(), (vec!["iron".to_owned(), "moss".into()], vec![]));
+        s.files(&[("Moss/Week 2/Moss/moss.exe", "")]);
+        assert_eq!(s.launcher.scan(&folder).unwrap().0, ["moss-week-2"]);
+        let library = library::load(&s.launcher.dirs.paths).unwrap();
+        let second = library.get("moss-week-2").unwrap();
+        assert!(second.exe.ends_with("Week 2/Moss/moss.exe") && second.categories == ["Puzzle"]);
+        assert!(s.launcher.scan(&folder).unwrap().0.is_empty());
     }
 
     #[test]

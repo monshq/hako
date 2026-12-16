@@ -7,6 +7,7 @@ use std::process::Command;
 use crate::add::{Added, New};
 use crate::curate::{self, Change, MIN_COVER_WIDTH};
 use crate::filter::Category;
+use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library, Paths};
 use crate::playtime::{self, Records};
@@ -25,7 +26,8 @@ gameui cfg <slug>             winecfg in the game's prefix
 gameui tricks <slug> <verb>...        winetricks in the game's prefix
 gameui exec <slug> <exe> [args...]    run another .exe in the game's prefix
 gameui ce <slug>              open Cheat Engine, attached to the game
-gameui add <folder> [--exe <path>] [--name <title>] [--category <name>]   register a game
+gameui add <folder> [--exe <path>] [--name <title>] [--category <name>]   register the game in a folder,
+                              or each one if there are several
 gameui scan [<folder>]        register every new game in a folder (or in those from the settings)
 gameui install <setup.exe> <parent folder> [<title>]    run a GOG installer, then register the game
 gameui cover <slug>...        make covers again (--missing: for every game without one)
@@ -118,7 +120,7 @@ fn with_file(command: &mut Command, file: &Path) -> Result<i32, String> {
 fn open(slug: &str) -> Result<i32, String> {
     let library = load()?;
     let game = library.get(slug).ok_or_else(|| format!("no game has the slug “{slug}”"))?;
-    let folder = Path::new(&game.exe).parent().unwrap_or(Path::new("/"));
+    let folder = folders::home(game, &Dirs::from_env().settings().game_folders);
     Command::new("xdg-open").arg(folder).status().map(|s| s.code().unwrap_or(1)).map_err(|e| format!("xdg-open: {e}"))
 }
 
@@ -139,10 +141,16 @@ fn add(args: &[String]) -> Result<(), String> {
         return Err("which folder?".into());
     }
     let launcher = Launcher::from_env();
-    match launcher.add(&new, &load()?.games)? {
+    let known = load()?.games;
+    let added = if new.exe.is_none() && new.name.is_none() {
+        launcher.add_all(&new.dir, new.category.as_deref(), &known)?
+    } else {
+        vec![launcher.add(&new, &known)?]
+    };
+    added.into_iter().try_for_each(|game| match game {
         Added::Known(slug) => print(&format!("{slug}: already registered\n")),
         Added::New(slug) => registered(&launcher, &slug),
-    }
+    })
 }
 
 fn registered(launcher: &Launcher, slug: &str) -> Result<(), String> {
