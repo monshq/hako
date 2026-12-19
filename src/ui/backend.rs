@@ -307,15 +307,20 @@ fn watch(orders: &Receiver<Watch>, reports: &Reports, waydroid: &Waydroid) {
             Ok(Watch::Now) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let stages = process::running(&games, Path::new("/proc"));
-        let windows = if stages.is_empty() { None } else { desktop::current().and_then(|d| d.windows()).map(|w| w.into_iter().map(|w| w.app_id).collect::<Vec<_>>()) };
+        let has_android = games.iter().any(Game::is_android);
+        let window_ids = || desktop::current()?.windows().map(|w| w.into_iter().map(|w| w.app_id).collect::<Vec<_>>());
+        let mut windows = if has_android { window_ids() } else { None };
+        let stages = process::running(&games, Path::new("/proc"), windows.as_deref());
+        if !has_android && !stages.is_empty() {
+            windows = window_ids();
+        }
         let ready = readiness.update(&games, &stages, windows.as_deref(), Instant::now());
         let seen = (stages.into_keys().collect(), ready);
         if seen != last {
             last.clone_from(&seen);
             reports.send(Event::Running { running: seen.0, ready: seen.1 });
         }
-        if games.iter().any(Game::is_android) && looked.is_none_or(|at| at.elapsed() >= ANDROID_EVERY) {
+        if has_android && looked.is_none_or(|at| at.elapsed() >= ANDROID_EVERY) {
             looked = Some(Instant::now());
             let alas: HashMap<_, _> = games.iter().filter_map(|g| Some((g.slug.clone(), g.alas()?.doing()))).collect();
             let seen = Some((waydroid.status(&mut meter), alas));

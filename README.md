@@ -67,7 +67,9 @@ CATEGORIES=("Android")
 ```
 
 Launching one starts Waydroid if need be, waits until Android can reach the app's files, and opens its
-window. `waydroid prop set persist.waydroid.multi_windows true` gives each app a window of its own.
+window. On niri, Hako counts the game as running while its own window is open, even if launched
+outside Hako. Enable per-app windows with `waydroid prop set persist.waydroid.multi_windows true`
+so Hako can identify the game. A shared Waydroid window doesn't count.
 Stopping it stops Waydroid too, unless another app is open in it. With `ALAS=`,
 the page of [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) opens along with the game;
 playing starts with the button there, and all of it stops with the game. Its instance has to be the one

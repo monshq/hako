@@ -466,8 +466,13 @@ impl State {
 
     fn exited(&mut self, slug: String, exit: Exit) {
         self.launched.remove(&slug);
-        self.running.remove(&slug); // The watcher puts it back if something of it still runs.
-        self.activity.remove(&slug);
+        // The Android window and the runner can close in either order.
+        if !self.library.get(&slug).is_some_and(Game::is_android) {
+            self.running.remove(&slug);
+        }
+        if !self.running.contains(&slug) {
+            self.activity.remove(&slug);
+        }
         if let Some(popup) = &mut self.popup {
             popup.waiting.take_if(|waiting| *waiting == slug);
         }
@@ -565,6 +570,8 @@ impl State {
             Event::Loaded(Err(_)) if self.load == Load::Ready => return false,
             Event::Loaded(Err(e)) => self.load = Load::Failed(e),
             Event::Running { running, ready } => {
+                // ALAS may keep the runner alive after the game window closes.
+                self.launched.retain(|slug| !ready.contains(slug) || !self.library.get(slug).is_some_and(Game::is_android));
                 self.running = running;
                 self.track_activity(&ready);
                 let waiting = self.popup.as_ref().and_then(|p| p.waiting.as_ref());

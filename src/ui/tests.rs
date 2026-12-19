@@ -605,6 +605,24 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
 }
 
 #[test]
+fn closing_an_android_window_clears_the_launch_even_while_waydroid_runs() {
+    let mut w = Window::open();
+    let s = &mut w.rt.state;
+    scenes::android(s);
+    s.launched.insert("kitefall".into());
+    s.track_activity(&BTreeSet::new());
+    let open = BTreeSet::from(["kitefall".to_owned()]);
+    s.handle(Event::Running { running: open.clone(), ready: open });
+    assert!(s.is_running("kitefall") && s.activity["kitefall"].ready.is_some());
+    s.handle(Event::Running { running: BTreeSet::new(), ready: BTreeSet::new() });
+    assert!(s.waydroid.is_some() && !s.is_running("kitefall") && !s.activity.contains_key("kitefall"));
+    let reopened = BTreeSet::from(["kitefall".to_owned()]);
+    s.handle(Event::Running { running: reopened.clone(), ready: reopened });
+    s.exited("kitefall".into(), Exit::Closed);
+    assert!(s.is_running("kitefall"), "the previous runner exited after the window reopened");
+}
+
+#[test]
 fn waydroid_shows_above_the_games_once_there_are_android_ones() {
     let mut w = Window::open();
     assert!(w.rt.find("android").is_none());

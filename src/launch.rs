@@ -293,10 +293,9 @@ impl Launcher {
         let asked = || mark.exists();
         let desktop = desktop::current();
         let windows = || desktop.as_ref().and_then(|d| d.windows()).unwrap_or_default();
-        let has_window = || match &desktop {
-            // The window may be one for all of Android, which stays without the game.
-            Some(_) if !windows().iter().any(|w| process::owns_window(game, &w.app_id)) => false,
-            _ => self.waydroid.has_process(&game.android),
+        let has_window = || match desktop.as_ref().and_then(|d| d.windows()) {
+            Some(windows) => windows.iter().any(|w| process::owns_window(game, &w.app_id)),
+            None => self.waydroid.has_process(&game.android),
         };
         if let Some(recorder) = recorder {
             recorder.count(false);

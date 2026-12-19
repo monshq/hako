@@ -167,19 +167,27 @@ pub enum Stage {
 /// Launching marks every process of a game through the environment: `WINEPREFIX` is named after
 /// the slug, and native games get `SDL_APP_ID=wingame_<slug>`. Other commands (cfg, ce) share the
 /// prefix, so the process must also be about the game's own executable.
-/// Android apps run out of sight in their container; theirs is the `hako run` that looks after them.
-pub fn running(games: &[Game], proc: &Path) -> BTreeMap<String, Stage> {
+/// Android apps can outlive their windows, as can the runner looking after ALAS.
+/// Only fall back to the runner when the desktop cannot list windows.
+pub fn running(games: &[Game], proc: &Path, windows: Option<&[String]>) -> BTreeMap<String, Stage> {
     let mut found = BTreeMap::new();
-    for (_, slug, stage) in processes(games, proc) {
+    if let Some(ids) = windows {
+        for game in games.iter().filter(|g| g.is_android()) {
+            if ids.iter().any(|id| owns_window(game, id)) {
+                found.insert(game.slug.clone(), Stage::Game);
+            }
+        }
+    }
+    for (_, slug, stage) in processes(games, proc, windows.is_none()) {
         let best = found.entry(slug).or_insert(stage);
         *best = stage.max(*best);
     }
     found
 }
 
-fn processes(games: &[Game], proc: &Path) -> Vec<(u32, String, Stage)> {
+fn processes(games: &[Game], proc: &Path, include_android: bool) -> Vec<(u32, String, Stage)> {
     let Ok(entries) = fs::read_dir(proc) else { return Vec::new() };
-    let android: Vec<&Game> = games.iter().filter(|g| g.is_android()).collect();
+    let android: Vec<&Game> = games.iter().filter(|g| include_android && g.is_android()).collect();
     let apps: BTreeSet<String> = if android.is_empty() { BTreeSet::new() } else { programs(proc) };
     let about = |dir: fs::DirEntry| {
         let pid = dir.file_name().to_str()?.parse().ok()?;
@@ -285,8 +293,6 @@ impl Readiness {
                 p.process.get_or_insert(now);
             }
             let shown = || match (windows, games.iter().find(|g| g.slug == *slug)) {
-                // Its window may be one for all of Android, which says nothing about the game.
-                (Some(_), Some(game)) if game.is_android() && *stage != Stage::Game => false,
                 (Some(ids), Some(game)) => ids.iter().any(|id| owns_window(game, id)),
                 _ => false,
             };
@@ -305,21 +311,20 @@ impl Readiness {
 pub fn owns_window(game: &Game, app_id: &str) -> bool {
     let id = app_id.to_lowercase();
     if game.is_android() {
-        // Without windows for each app, Waydroid has one for all of Android.
-        return id == "waydroid" || id == launch::window_id(game).to_lowercase();
+        return id == launch::window_id(game).to_lowercase();
     }
     id == launch::window_id(game) || id == file_name(&game.exe)
 }
 
 /// The process of the game itself, the newest if there are several.
 pub fn main_pid(game: &Game, proc: &Path) -> Option<u32> {
-    let found = processes(std::slice::from_ref(game), proc);
+    let found = processes(std::slice::from_ref(game), proc, true);
     found.into_iter().filter(|(.., stage)| *stage == Stage::Game).map(|(pid, ..)| pid).max()
 }
 
 /// The processes of a running game.
 pub fn pids(game: &Game, proc: &Path) -> Vec<u32> {
-    let found = processes(std::slice::from_ref(game), proc);
+    let found = processes(std::slice::from_ref(game), proc, true);
     found.into_iter().map(|(pid, ..)| pid).collect()
 }
 
@@ -328,7 +333,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_android_game_runs_while_something_looks_after_it() {
+    fn android_running_follows_the_package_window() {
         let proc = tempfile::tempdir().unwrap();
         let process = |pid: u32, args: &[&str]| {
             let dir = proc.path().join(pid.to_string());
@@ -337,17 +342,24 @@ mod tests {
             fs::write(dir.join("environ"), "").unwrap();
         };
         let games = [Game { slug: "azur".into(), android: "com.example.Azur".into(), ..Game::default() }];
+        let open = ["waydroid.com.example.Azur".to_owned()];
+        let closed = ["Waydroid".to_owned(), "waydroid.com.example.Other".to_owned()];
+        let mut readiness = Readiness::default();
+        let mut observe = |ids: &[String]| {
+            let stages = running(&games, proc.path(), Some(ids));
+            let ready = readiness.update(&games, &stages, Some(ids), Instant::now());
+            (stages.contains_key("azur"), ready.contains("azur"))
+        };
+        assert_eq!(observe(&open), (true, true), "opened outside Hako");
         process(7, &["com.example.Azur"]);
         process(8, &["hako", "stop", "azur"]);
         process(9, &["hako", "run", "azure"]);
-        assert!(running(&games, proc.path()).is_empty());
+        assert!(running(&games, proc.path(), None).is_empty());
         process(10, &["/bin/hako", "run", "azur"]);
-        assert_eq!(running(&games, proc.path()), [("azur".to_owned(), Stage::Game)].into());
-        let (window, now) = (["Waydroid".to_owned()], Instant::now());
-        let ready = |running: &_| Readiness::default().update(&games, running, Some(&window), now).len();
-        assert_eq!(ready(&running(&games, proc.path())), 1);
-        fs::remove_dir_all(proc.path().join("7")).unwrap();
-        assert_eq!(ready(&running(&games, proc.path())), 0, "Android is there, but not the game");
+        assert_eq!(observe(&closed), (false, false), "runner and package still alive");
+        assert_eq!(observe(&open), (true, true));
+        assert_eq!(observe(&[]), (false, false));
+        assert_eq!(running(&games, proc.path(), None), [("azur".to_owned(), Stage::Game)].into());
         assert_eq!(pids(&games[0], proc.path()), [10]);
     }
 
@@ -427,7 +439,7 @@ mod tests {
     fn running_in(processes: &[(&[&str], &[&str])]) -> Vec<(String, Stage)> {
         let game = |slug: &str, exe: &str| Game { slug: slug.into(), exe: exe.into(), ..Game::default() };
         let games = [game("moss", "/games/Moss/Game.exe"), game("iron", "/games/Iron/Game.exe"), game("tide", "/games/Tide/Tide.sh")];
-        running(&games, proc(processes).path()).into_iter().collect()
+        running(&games, proc(processes).path(), None).into_iter().collect()
     }
 
     #[test]
