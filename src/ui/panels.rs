@@ -149,7 +149,7 @@ impl State {
             proton: game.proton.clone(),
             protons,
             choosing_proton: false,
-            start: self.backend.as_ref().map_or(Some(24.0), |b| b.expected_start(slug)),
+            start: self.backend.as_ref().map_or(Some(24.0), |b| b.expected_start(&startup::key(game, self.waydroid.as_ref()))),
         })));
     }
 

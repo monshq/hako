@@ -29,6 +29,7 @@ use crate::playtime::Played;
 use crate::process::{Exit, Runner};
 use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
+use crate::startup;
 use crate::waydroid::Status;
 use backend::{Backend, Event};
 use panels::{Panel, Review};
@@ -85,7 +86,7 @@ pub struct State {
     models: BTreeMap<Agent, Models>,
     proton: ProtonUpdate,
     played: HashMap<String, Played>,
-    /// How many seconds each game takes to start, where that's known.
+    /// How many seconds each game takes to start, where that's known, by `startup::key`.
     starts: HashMap<String, f64>,
     /// Bytes on disk, for the games that are there.
     sizes: HashMap<String, u64>,
@@ -132,7 +133,7 @@ struct Models {
 }
 
 /// Moments on the window's clock.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Activity {
     /// When it was launched from this window; `None` for games found running.
     started: Option<f64>,
@@ -140,6 +141,8 @@ struct Activity {
     ready: Option<f64>,
     /// How many seconds it should take from one to the other, going by the last times.
     expected: Option<f64>,
+    /// What its time is kept under, going by how Waydroid was at the launch.
+    key: String,
 }
 
 /// How long the selection rests before the backdrop follows, so it doesn't flicker through every
@@ -246,8 +249,9 @@ impl State {
         self.activity.retain(|slug, _| launched.contains(slug) || running.contains(slug));
         for slug in launched {
             self.activity.entry(slug.clone()).or_insert_with(|| {
-                let expected = self.backend.as_ref().and_then(|b| b.expected_start(slug));
-                Activity { started: Some(now), ready: None, expected }
+                let key = self.library.get(slug).map_or_else(|| slug.clone(), |g| startup::key(g, self.waydroid.as_ref()));
+                let expected = self.backend.as_ref().and_then(|b| b.expected_start(&key));
+                Activity { started: Some(now), ready: None, expected, key }
             });
         }
         for slug in running {
@@ -255,7 +259,7 @@ impl State {
             if ready.contains(slug) && a.ready.is_none() {
                 a.ready = Some(now);
                 if let Some((backend, started)) = self.backend.as_ref().zip(a.started) {
-                    backend.started(slug, now - started);
+                    backend.started(&a.key, now - started);
                 }
             }
         }

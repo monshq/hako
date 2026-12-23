@@ -144,6 +144,7 @@ is open (asked from niri; without a window to match, 20 seconds after the game's
 at the latest after two minutes). How long that took is remembered, so from the second time on a bar on
 the cover shows how far along it is, going by the middle one of the last five starts.
 The corner of a cover has the usual time, or a stopwatch during the very first start.
+Android games have a time for each way to find Waydroid: running, stopped, or paused, when it has to stop first.
 
 ## The launcher
 

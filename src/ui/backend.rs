@@ -45,7 +45,7 @@ pub enum Event {
     Android { waydroid: Option<Status>, alas: HashMap<String, Doing> },
     Exited { slug: String, exit: Exit },
     Played(HashMap<String, Played>),
-    /// How many seconds games take to start, for those that were started before.
+    /// How many seconds games take to start, for those that were started before, by `startup::key`.
     Starts(HashMap<String, f64>),
     /// How many bytes the games' folders hold, without the games that aren't there.
     Sized(HashMap<String, u64>),
@@ -269,18 +269,18 @@ impl Backend {
         });
     }
 
-    /// How many seconds the game most likely takes to start.
-    pub fn expected_start(&self, slug: &str) -> Option<f64> {
-        Starts::new(&self.launcher.dirs.data).expected(slug)
+    /// How many seconds a game most likely takes to start, by its `startup::key`.
+    pub fn expected_start(&self, key: &str) -> Option<f64> {
+        Starts::new(&self.launcher.dirs.data).expected(key)
     }
 
     /// Remembers how long a start took, unless it's only when the wait for the game was given up.
-    pub fn started(&self, slug: &str, seconds: f64) {
+    pub fn started(&self, key: &str, seconds: f64) {
         // Less than a second is no start: an Android game was open already.
         if (1.0..Readiness::GIVE_UP.as_secs_f64()).contains(&seconds) {
             // Without it there's no progress bar the next time, and nothing else is wrong.
             let starts = Starts::new(&self.launcher.dirs.data);
-            starts.record(slug, seconds).ok();
+            starts.record(key, seconds).ok();
             self.reports.send(Event::Starts(starts.all_expected()));
         }
     }

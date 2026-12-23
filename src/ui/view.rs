@@ -277,10 +277,11 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         _ => cover,
     };
     // The corner has how long it takes to start, or counts that when it isn't known yet.
-    let clock = match (start, s.starts.get(&game.slug)) {
-        (Some((elapsed, None)), _) => Some(("stopwatch", elapsed, "Starting for")),
-        (_, Some(&usual)) => Some(("start-time", usual, "Starts in")),
-        _ => None,
+    let clock = match start {
+        Some((elapsed, None)) => Some(("stopwatch", elapsed, "Starting for")),
+        // Waydroid starts in the middle of it, which mustn't change the time.
+        Some((_, Some(expected))) => Some(("start-time", expected, "Starts in")),
+        None => startup::find(&s.starts, &startup::key(game, s.waydroid.as_ref())).map(|usual| ("start-time", usual, "Starts in")),
     };
     if let Some((key, seconds, label)) = clock {
         let time = bolts::time(&startup::stopwatch(seconds), CLOCK_SIZE, label);

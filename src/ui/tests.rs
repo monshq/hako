@@ -195,7 +195,7 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     w.type_text("kitefall");
     w.key(Key::Enter);
     assert!(w.rt.state.is_running("kitefall"), "shown as running from the first moment");
-    let activity = w.rt.state.activity["kitefall"];
+    let activity = &w.rt.state.activity["kitefall"];
     assert!(activity.started.is_some() && activity.ready.is_none(), "still starting: {activity:?}");
     let pid = |_: &State| pid_of(r"S:\games\Kitefall\Game.exe");
     w.until(|s| pid(s).is_some());
@@ -210,7 +210,7 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     reopened.until(|s| s.running.contains("kitefall"));
     assert!(reopened.rt.state.launched.is_empty(), "found by looking, not by having started it");
     std::process::Command::new("kill").arg(&pid).status().unwrap();
-    let activity = reopened.rt.state.activity["kitefall"];
+    let activity = &reopened.rt.state.activity["kitefall"];
     assert!(activity.started.is_none() && activity.ready.is_some(), "no launch animation for it: {activity:?}");
     reopened.until(|s| !s.is_running("kitefall"));
     assert!(reopened.rt.state.activity.is_empty());
@@ -602,6 +602,33 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
     assert!((9.5..11.0).contains(&expected), "{expected}");
     start(&mut w, 5.0);
     assert!(w.rt.find("progress").is_some() && w.rt.find("stopwatch").is_none());
+}
+
+#[test]
+fn an_android_start_takes_longer_with_waydroid_in_it() {
+    let mut w = Window::open();
+    let s = &mut w.rt.state;
+    scenes::android(s);
+    let slug = "kitefall".to_owned();
+    let mut start = |waydroid: Option<Status>, seconds: f64| {
+        s.waydroid = waydroid;
+        s.launched.insert(slug.clone());
+        s.track_activity(&BTreeSet::new());
+        let expected = s.activity[&slug].expected;
+        // It's up by the time the game is there.
+        s.waydroid = Some(Status::default());
+        s.now += seconds;
+        s.running.insert(slug.clone());
+        s.track_activity(&BTreeSet::from([slug.clone()]));
+        s.running.clear();
+        s.exited(slug.clone(), Exit::Closed);
+        s.track_activity(&BTreeSet::new());
+        expected
+    };
+    assert_eq!(start(None, 17.0), None);
+    assert_eq!(start(Some(Status::default()), 4.0), None, "not the time with Waydroid");
+    assert_eq!(start(None, 17.0), Some(17.0));
+    assert_eq!(start(Some(Status::default()), 4.0), Some(4.0));
 }
 
 #[test]
