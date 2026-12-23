@@ -23,6 +23,9 @@ pub struct Waydroid {
     pub adb: OsString,
     pub proc: PathBuf,
     pub cgroup: PathBuf,
+    /// Where the kernel's modules are, and which ones are loaded.
+    pub modules: PathBuf,
+    pub loaded: PathBuf,
     /// How long Android needs to itself after some steps. Shorter in tests.
     pub settle: Duration,
 }
@@ -34,6 +37,8 @@ impl Default for Waydroid {
             adb: "adb".into(),
             proc: "/proc".into(),
             cgroup: "/sys/fs/cgroup/lxc.payload.waydroid".into(),
+            modules: "/usr/lib/modules".into(),
+            loaded: "/sys/module".into(),
             settle: Duration::from_secs(1),
         }
     }
@@ -129,10 +134,20 @@ impl Waydroid {
         out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
     }
 
+    /// Whether an update of Linux took away the modules of the one that runs, before the one for
+    /// Waydroid's network was loaded.
+    fn needs_reboot(&self) -> bool {
+        let Ok(release) = fs::read_to_string(self.proc.join("sys/kernel/osrelease")) else { return false };
+        self.modules.is_dir() && !self.modules.join(release.trim()).exists() && !self.loaded.join("bridge").exists()
+    }
+
     /// Starts Waydroid if it isn't running, and waits until Android is there.
     fn start(&self, log: &File, asked: &dyn Fn() -> bool) -> Result<(), Stopped> {
         let failed = |e: String| Stopped::Failed(e);
         if !self.is_up() {
+            if self.needs_reboot() {
+                return Err(failed("Linux was updated. Restart the computer, then Waydroid can start again".into()));
+            }
             let output = || log.try_clone().map_err(|e| failed(e.to_string()));
             // It stays for as long as the session, so it mustn't end with this process.
             let mut session = Command::new("setsid");
@@ -320,7 +335,7 @@ pub(crate) mod testing {
             [[ $* == *force-stop* ]] && rm -rf proc/60
             [[ $* == *activities && -e proc/60 ]] && echo "  topResumedActivity=ActivityRecord{{1 u0 $(tr -d '\0' <proc/60/cmdline)/.Main t2}}"
             [[ $1 == connect ]] && echo "connected to $2"; exit 0"#));
-        Waydroid { waydroid: at("waydroid").into(), adb: at("adb").into(), proc: at("proc"), cgroup: at("cgroup"), settle: Duration::from_millis(20) }
+        Waydroid { waydroid: at("waydroid").into(), adb: at("adb").into(), proc: at("proc"), cgroup: at("cgroup"), modules: at("modules"), loaded: at("loaded"), settle: Duration::from_millis(20) }
     }
 
     /// What it was asked to do, without the questions.
@@ -388,6 +403,24 @@ mod tests {
         testing::script(&dir.path().join("waydroid"), "exit 0");
         let Err(Stopped::Failed(why)) = Waydroid { settle: Duration::from_millis(2), ..w }.open(APP, &log(dir.path()), &|| false) else { panic!() };
         assert!(why.contains("Waited for"), "{why}");
+    }
+
+    #[test]
+    fn an_updated_linux_needs_a_reboot_unless_the_network_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = fake(dir.path());
+        let make = |folder: &str| fs::create_dir_all(dir.path().join(folder)).unwrap();
+        make("proc/sys/kernel");
+        fs::write(dir.path().join("proc/sys/kernel/osrelease"), "7.3.9-2\n").unwrap();
+        assert!(!w.needs_reboot(), "modules are somewhere else");
+        make("modules/7.4.0-1");
+        let Err(Stopped::Failed(why)) = w.open(APP, &log(dir.path()), &|| false) else { panic!() };
+        assert!(why.contains("Restart the computer") && calls(dir.path()).is_empty(), "{why}");
+        make("loaded/bridge");
+        assert!(!w.needs_reboot());
+        fs::remove_dir(dir.path().join("loaded/bridge")).unwrap();
+        make("modules/7.3.9-2");
+        assert!(!w.needs_reboot());
     }
 
     #[test]
