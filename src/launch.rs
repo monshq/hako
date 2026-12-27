@@ -230,12 +230,21 @@ impl Launcher {
         if pids.is_empty() {
             return Err(format!("{} isn't running", game.name));
         }
-        fs::create_dir_all(&self.dirs.data).and_then(|()| fs::write(self.stop_mark(slug), "")).map_err(|e| e.to_string())?;
-        let ended = if is_native(&game) {
+        self.mark(slug, "")?;
+        let ended = self.end(&game, &pids);
+        if ended.is_err() {
+            // It still runs, and could crash later.
+            fs::remove_file(self.stop_mark(slug)).ok();
+        }
+        ended
+    }
+
+    fn end(&self, game: &Game, pids: &[u32]) -> Result<(), String> {
+        let ended = if is_native(game) {
             Command::new("kill").args(pids.iter().map(u32::to_string)).status()
         } else {
-            let wineserver = self.proton(&game)?.join("files/bin/wineserver");
-            Command::new(wineserver).arg("-k").env("WINEPREFIX", self.prefix(slug)).status()
+            let wineserver = self.proton(game)?.join("files/bin/wineserver");
+            Command::new(wineserver).arg("-k").env("WINEPREFIX", self.prefix(&game.slug)).status()
         };
         match ended {
             Ok(status) if status.success() => Ok(()),
@@ -611,6 +620,23 @@ mod tests {
             }
             assert_eq!(running.join().unwrap(), Ok(STOPPED));
         });
+    }
+
+    #[test]
+    fn a_game_that_couldnt_be_stopped_can_still_crash() {
+        let s = Setup::new();
+        let game = s.game("moss", "EXE=/g/Moss.exe");
+        // The newest Proton here has no wineserver to stop it with.
+        let mut child = Command::new("sh").args(["-c", "sleep 20; :", "/g/Moss.exe"]).env("WINEPREFIX", s.launcher.prefix("moss")).spawn().unwrap();
+        let start = Instant::now();
+        while process::pids(&game, Path::new("/proc")).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stopped = s.launcher.stop("moss");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(stopped.is_err() && !s.launcher.stop_mark("moss").exists(), "{stopped:?}");
     }
 
     #[test]
