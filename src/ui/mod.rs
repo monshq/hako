@@ -356,6 +356,9 @@ impl State {
         self.covers.retain(|slug, _| library.get(slug).is_some_and(|g| g.cover.is_some()));
         self.library = library;
         self.load = Load::Ready;
+        // Left open without its game, a panel would keep the keys to itself and show nothing.
+        self.panel.take_if(|p| p.game().is_some_and(|slug| self.library.get(slug).is_none()));
+        self.menu.take_if(|(slug, _)| self.library.get(slug).is_none());
         self.refilter();
         let same = |&i: &usize| Some(&self.library.games[i].slug) == selected.as_ref();
         self.selected = self.visible.iter().position(same).unwrap_or(self.selected);

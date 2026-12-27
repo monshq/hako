@@ -34,6 +34,17 @@ pub(super) enum Panel {
     Review(Review),
 }
 
+impl Panel {
+    /// The game it's about, without which there's nothing to show.
+    pub(super) fn game(&self) -> Option<&str> {
+        match self {
+            Panel::Game(page) => Some(&page.slug),
+            Panel::Uninstall(u) => Some(&u.slug),
+            Panel::Settings(_) | Panel::Adding(_) | Panel::Review(_) => None,
+        }
+    }
+}
+
 /// What the settings need to know about the desktop, asked once when they open.
 #[derive(Default)]
 pub(super) struct Desk {

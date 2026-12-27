@@ -514,6 +514,34 @@ fn effects_keep_the_time_of_launches_however_long_the_window_rested() {
     assert!((0.0..1.0).contains(&since), "{since}");
 }
 
+#[test]
+fn a_panel_goes_away_with_its_game() {
+    let mut w = Window::open();
+    let all = w.rt.state.library.clone();
+    let without = |slug: &str| {
+        let mut library = all.clone();
+        library.games.retain(|g| g.slug != slug);
+        Event::Loaded(Ok(library))
+    };
+    for open in [|s: &mut State| s.open_game("kitefall"), |s: &mut State| s.open_uninstall("kitefall")] {
+        w.rt.update(|s, _| {
+            s.handle(Event::Loaded(Ok(all.clone())));
+            open(s);
+            s.handle(without("rookwood"));
+        });
+        w.rt.frame(1.0 / 60.0);
+        assert!(w.rt.state.panel.is_some(), "another game's going is no reason");
+        w.rt.update(|s, _| {
+            s.handle(without("kitefall"));
+        });
+        w.rt.frame(1.0 / 60.0);
+        assert!(w.rt.state.panel.is_none());
+        w.key(Key::Right);
+        assert_eq!(w.rt.state.selected, 1, "the grid has its keys back");
+        w.key(Key::Left);
+    }
+}
+
 /// The launcher as it is while open, without a surface. Like the surface it has no key capture of
 /// its own, so the view has to see to that.
 fn launcher() -> Window {
