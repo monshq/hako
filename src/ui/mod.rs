@@ -177,6 +177,8 @@ struct LogWindow {
     slug: Option<String>,
     /// The file behind it, for opening in another app.
     path: Option<PathBuf>,
+    /// Its game may have logged more since the last look.
+    live: bool,
 }
 
 impl State {
@@ -541,7 +543,7 @@ impl State {
         let text = wingame.log(slug);
         let text = if text.trim().is_empty() { "Nothing logged yet." } else { &text };
         let path = Some(wingame.log_path(slug)).filter(|p| p.is_file());
-        self.log = Some(LogWindow { title: format!("{name} log"), slug: Some(slug.to_owned()), path });
+        self.log = Some(LogWindow { title: format!("{name} log"), slug: Some(slug.to_owned()), path, live: self.is_running(slug) });
         self.log_due = self.now + 1.0;
         self.log_text = AnsiLog::parse(text);
     }
@@ -559,7 +561,7 @@ impl State {
         for broken in &self.library.broken {
             text.push_str(&format!("\n{}.conf\n{}\n", broken.slug, broken.error));
         }
-        self.log = Some(LogWindow { title: "Unreadable configs".into(), slug: None, path: None });
+        self.log = Some(LogWindow { title: "Unreadable configs".into(), slug: None, path: None, live: false });
         self.log_text = AnsiLog::parse(&text);
     }
 
@@ -651,15 +653,19 @@ impl State {
         wait <= 0.0
     }
 
-    /// Reads an open log again every second while its game runs.
+    /// Reads an open log again every second while its game runs, and once more when that ends: the
+    /// last lines tell why.
     fn follow_log(&mut self, tx: &mut Tx) -> bool {
         let Some(slug) = self.log.as_ref().and_then(|l| l.slug.clone()) else { return false };
-        if !self.is_running(&slug) {
-            return false;
-        }
-        let wait = self.log_due - self.now;
-        tx.wake_after(Duration::from_secs_f64(wait.max(0.0) + 0.01));
-        if wait > 0.0 {
+        let running = self.is_running(&slug);
+        let was_live = self.log.as_mut().is_some_and(|l| std::mem::replace(&mut l.live, running));
+        if running {
+            let wait = self.log_due - self.now;
+            tx.wake_after(Duration::from_secs_f64(wait.max(0.0) + 0.01));
+            if wait > 0.0 {
+                return false;
+            }
+        } else if !was_live {
             return false;
         }
         self.log_due = self.now + 1.0;

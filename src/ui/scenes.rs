@@ -79,6 +79,7 @@ pub(super) const SCENES: &[Scene] = &[
             title: format!("{} log", s.library.games[s.visible[0]].name),
             slug: None,
             path: Some("/tmp/example.log".into()),
+            live: false,
         });
         s.log_text = rune_kit::AnsiLog::parse(&SAMPLE_LOG.repeat(8));
     }),

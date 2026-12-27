@@ -542,6 +542,25 @@ fn a_panel_goes_away_with_its_game() {
     }
 }
 
+#[test]
+fn an_open_log_ends_with_the_games_last_words() {
+    let mut w = Window::open();
+    let file = w._dir.path().join("launch/rookwood.launch");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "started\n").unwrap();
+    w.rt.update(|s, _| {
+        s.launched.insert("rookwood".into());
+        s.open_log("rookwood");
+    });
+    w.rt.frame(1.0 / 60.0);
+    std::fs::write(&file, "started\nout of memory\n").unwrap();
+    w.rt.update(|s, _| {
+        s.handle(Event::Exited { slug: "rookwood".into(), exit: Exit::Closed });
+    });
+    w.rt.frame(1.0 / 60.0);
+    assert!(w.rt.state.log_text.plain_text().contains("out of memory"));
+}
+
 /// The launcher as it is while open, without a surface. Like the surface it has no key capture of
 /// its own, so the view has to see to that.
 fn launcher() -> Window {
