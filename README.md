@@ -79,6 +79,8 @@ called `alas`. What it plays doesn't count as playtime.
 With `HEMOLANE=`, that page is [Hemolane](https://github.com/monshq/hemolane) instead, which has to be
 built in that folder. It doesn't start while ALAS's own page still runs, since both could play at once.
 
+On niri, closing the window of either page ends ALAS, along with what it plays. The game stays open.
+
 A paused Waydroid is restarted before that: Android doesn't always survive waking up.
 
 Once there's an Android game, how Waydroid does and what ALAS is doing shows above the games, with

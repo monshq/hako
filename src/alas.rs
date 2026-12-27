@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::desktop::{self, Desktop};
+use crate::library::own_program;
+use crate::process::runtime_dir;
 use crate::waydroid::arguments;
 
 /// The instance it makes by itself, which its config and logs are named after.
@@ -22,6 +25,12 @@ const PORT: u16 = 22267;
 const HEMOLANE_PORT: u16 = 22268;
 /// How much of the log to look at for the latest news.
 const TAIL: u64 = 256 * 1024;
+/// How long its window may take to open.
+const WINDOW_COMES: Duration = Duration::from_secs(60);
+/// How long the desktop may not answer before it counts as gone.
+const DESKTOP_GONE: Duration = Duration::from_secs(30);
+/// How long ending all of it takes at most.
+const QUITS: Duration = Duration::from_secs(15);
 /// Browsers that can show a page as a window of its own.
 const BROWSERS: [&str; 6] = ["helium-browser", "chromium", "google-chrome-stable", "brave", "vivaldi-stable", "microsoft-edge-stable"];
 
@@ -237,9 +246,63 @@ impl Alas {
         }
     }
 
-    /// Opens its page, as a window of its own if there's a browser for that. Starts it if need be.
+    /// Opens its page, as a window of its own if there's a browser for that, or goes to the one
+    /// that's open. Starts it if need be, and has it end with the window.
     pub fn open(&self) -> Result<(), String> {
+        let desktop = desktop::current();
+        let desktop = desktop.as_deref();
+        await_quit(desktop, &watch_file())?;
         self.serve()?;
+        match desktop.and_then(|d| Some((d, page(d)??))) {
+            Some((desktop, window)) => drop(desktop.focus_window(window)),
+            None => self.show()?,
+        }
+        if desktop.is_none() {
+            return Ok(());
+        }
+        // Apart from this process, which may end before the window does.
+        let mut command = Command::new("setsid");
+        command.arg("-f").arg(own_program()).arg("alas-window").arg(&self.dir).arg(self.hemolane.as_deref().unwrap_or(Path::new("")));
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(drop).map_err(|e| format!("setsid: {e}"))
+    }
+
+    /// Stays until the window of its page is closed, and ends all of it then.
+    pub fn end_with_window(&self) -> Result<(), String> {
+        let Some(desktop) = desktop::current() else { return Ok(()) };
+        self.end_with(desktop.as_ref(), &watch_file(), Duration::from_millis(500))
+    }
+
+    fn end_with(&self, desktop: &dyn Desktop, lock: &Path, pause: Duration) -> Result<(), String> {
+        let lock = lock_file(lock)?;
+        if lock.try_lock().is_err() {
+            // Another one does this already.
+            return Ok(());
+        }
+        let began = Instant::now();
+        let window = loop {
+            if let Some(Some(window)) = page(desktop) {
+                break window;
+            }
+            if began.elapsed() > WINDOW_COMES {
+                return Err("its window never opened".into());
+            }
+            std::thread::sleep(pause);
+        };
+        let mut answered = Instant::now();
+        loop {
+            match desktop.windows() {
+                Some(windows) if windows.iter().any(|w| w.id == window) => answered = Instant::now(),
+                Some(_) => break,
+                // The desktop itself is gone, and all windows with it.
+                None if answered.elapsed() > DESKTOP_GONE => break,
+                None => {}
+            }
+            std::thread::sleep(pause);
+        }
+        self.quit()
+    }
+
+    fn show(&self) -> Result<(), String> {
         let port = self.port();
         let began = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
@@ -259,6 +322,35 @@ impl Alas {
         };
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(drop).map_err(|e| format!("setsid: {e}"))
     }
+}
+
+/// The window of its page, if there's one, or `None` if the desktop doesn't answer.
+fn page(desktop: &dyn Desktop) -> Option<Option<u64>> {
+    Some(desktop.windows()?.iter().find(|w| is_window(&w.app_id)).map(|w| w.id))
+}
+
+/// Locked by whoever waits for the window to close.
+fn watch_file() -> PathBuf {
+    runtime_dir().join("alas-window")
+}
+
+fn lock_file(path: &Path) -> Result<fs::File, String> {
+    path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::File::create(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Without a window, but with someone who waited for it to close, ALAS is about to end. Starting
+/// it again has to wait for that.
+fn await_quit(desktop: Option<&dyn Desktop>, lock: &Path) -> Result<(), String> {
+    let Some(desktop) = desktop else { return Ok(()) };
+    let lock = lock_file(lock)?;
+    let began = Instant::now();
+    while page(desktop) == Some(None) && lock.try_lock().is_err() {
+        if began.elapsed() > QUITS {
+            return Err("it's still opening or closing".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
 }
 
 /// Whether a window shows its page, as browsers name those of a single page.
@@ -372,6 +464,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::{fake, fake_hemolane, play, wait};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use super::*;
 
     #[test]
@@ -429,6 +522,57 @@ mod tests {
         assert!(other.pids().is_empty(), "another ALAS's");
         alas.quit().unwrap();
         assert!(alas.pids().is_empty());
+    }
+
+    /// Shows one page with this id, or none for 0, beside another window.
+    struct Windows(AtomicU64);
+
+    impl Desktop for Windows {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+        fn windows(&self) -> Option<Vec<desktop::Window>> {
+            let window = |id, app_id: &str| desktop::Window { id, app_id: app_id.into() };
+            let page = Some(self.0.load(Ordering::SeqCst)).filter(|id| *id != 0).map(|id| window(id, "chrome-127.0.0.1__-Default"));
+            Some([window(99, "firefox")].into_iter().chain(page).collect())
+        }
+        fn workspaces(&self) -> Option<Vec<String>> {
+            None
+        }
+        fn screen(&self) -> Option<(f32, f32)> {
+            None
+        }
+        fn focus_window(&self, _: u64) -> Option<()> {
+            None
+        }
+        fn move_window(&self, _: u64, _: &str, _: bool) -> Option<()> {
+            None
+        }
+    }
+
+    #[test]
+    fn it_ends_with_the_window_of_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        for alas in [fake(&dir.path().join("own")), fake_hemolane(&dir.path().join("hemolane"))] {
+            let (lock, windows, pause) = (dir.path().join("lock"), Windows(AtomicU64::new(0)), Duration::from_millis(10));
+            alas.serve().unwrap();
+            play(&alas);
+            std::thread::scope(|scope| {
+                let watch = scope.spawn(|| alas.end_with(&windows, &lock, pause));
+                wait(|| lock_file(&lock).unwrap().try_lock().is_err());
+                assert!(alas.doing().plays(), "its window is still to come");
+                windows.0.store(5, Ordering::SeqCst);
+                std::thread::sleep(pause * 20);
+                assert!(alas.doing().plays() && !watch.is_finished());
+                assert_eq!(alas.end_with(&windows, &lock, pause), Ok(()), "one is enough");
+                assert_eq!(await_quit(Some(&windows), &lock), Ok(()), "nothing to wait for while it's open");
+                assert!(alas.doing().plays());
+                windows.0.store(0, Ordering::SeqCst);
+                await_quit(Some(&windows), &lock).unwrap();
+                assert!(alas.pids().is_empty(), "gone before it may start again");
+                assert_eq!(watch.join().unwrap(), Ok(()));
+            });
+        }
     }
 
     #[test]

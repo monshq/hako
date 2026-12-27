@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::add::{Looked, New, Proposal};
+use crate::alas::Alas;
 use crate::curate::{self, Change, MIN_COVER_WIDTH};
 use crate::filter::Category;
 use crate::folders;
@@ -64,6 +65,8 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         ("launcher", []) => done(crate::ui::run_launcher(false)),
         ("launcher", [hidden]) if hidden == "--hidden" => done(crate::ui::run_launcher(true)),
         ("run", [slug, extra @ ..]) => launcher().run(slug, extra),
+        // Started along with the page of ALAS, not by hand.
+        ("alas-window", [dir, hemolane]) => done(Alas::new(dir, hemolane).end_with_window()),
         ("stop" | "kill", [slug]) => done(launcher().stop(slug)),
         ("restart", [slug]) => launcher().restart(slug),
         ("list", []) => done(list()),
