@@ -3,6 +3,9 @@
 //!
 //! It has no interface for other programs: playing starts with a button on the page, which stops it
 //! by killing the process that plays. What it's doing is in its log.
+//!
+//! Hemolane can stand in for that page. It starts a process of its own to play, which writes the
+//! same log, and stops it when asked over HTTP.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -16,6 +19,7 @@ use crate::waydroid::arguments;
 /// The instance it makes by itself, which its config and logs are named after.
 const INSTANCE: &str = "alas";
 const PORT: u16 = 22267;
+const HEMOLANE_PORT: u16 = 22268;
 /// How much of the log to look at for the latest news.
 const TAIL: u64 = 256 * 1024;
 /// Browsers that can show a page as a window of its own.
@@ -68,28 +72,64 @@ impl Doing {
 pub struct Alas {
     /// Its folder, with `gui.py` and `.venv`.
     dir: PathBuf,
+    /// The folder of Hemolane, if that's the page to show.
+    hemolane: Option<PathBuf>,
     proc: PathBuf,
 }
 
 impl Alas {
-    pub fn new(dir: &str) -> Alas {
-        Alas { dir: dir.into(), proc: "/proc".into() }
+    /// `hemolane` is empty to show ALAS's own page.
+    pub fn new(dir: &str, hemolane: &str) -> Alas {
+        Alas { dir: dir.into(), hemolane: (!hemolane.is_empty()).then(|| hemolane.into()), proc: "/proc".into() }
     }
 
     fn python(&self) -> PathBuf {
         self.dir.join(".venv/bin/python")
     }
 
-    /// Every process of it: the page's, and the one that plays.
-    fn pids(&self) -> Vec<u32> {
-        let python = self.python();
+    fn matching(&self, ours: impl Fn(u32, &[String]) -> bool) -> Vec<u32> {
         let entries = fs::read_dir(&self.proc).into_iter().flatten().flatten();
         let pids = entries.filter_map(|e| e.file_name().to_str()?.parse().ok());
-        let ours = |pid: &u32| {
-            let args = arguments(&self.proc, *pid);
-            args.first().is_some_and(|a| Path::new(a) == python) && args.get(1).is_some_and(|a| a == "gui.py")
+        pids.filter(|pid| ours(*pid, &arguments(&self.proc, *pid))).collect()
+    }
+
+    /// The processes of its own page, of which one may play.
+    fn own(&self) -> Vec<u32> {
+        let python = self.python();
+        self.matching(|_, args| args.first().is_some_and(|a| Path::new(a) == python) && args.get(1).is_some_and(|a| a == "gui.py"))
+    }
+
+    /// Hemolane, if it's there for this ALAS, however it was started.
+    fn panel(&self) -> Option<u32> {
+        let program = fs::canonicalize(program(self.hemolane.as_ref()?)).ok()?;
+        let dir = fs::canonicalize(&self.dir).ok()?;
+        let ours = |pid: u32, args: &[String]| {
+            let is = |arg: &str, path: &Path| fs::canonicalize(self.proc.join(format!("{pid}/cwd")).join(arg)).is_ok_and(|p| p == path);
+            // A script has its interpreter before it.
+            args.iter().take(2).any(|a| is(a, &program)) && option(args, "--alas").is_some_and(|a| is(a, &dir))
         };
-        pids.filter(ours).collect()
+        self.matching(ours).into_iter().next()
+    }
+
+    /// What Hemolane runs to play.
+    fn bots(&self) -> Vec<u32> {
+        let Some(bridge) = self.hemolane.as_ref().and_then(|h| fs::canonicalize(h.join("bridge/panel_bridge.py")).ok()) else {
+            return Vec::new();
+        };
+        let ours = |pid: u32, args: &[String]| {
+            let Some(at) = args.iter().take(3).position(|a| Path::new(a) == bridge) else { return false };
+            let here = || Some(fs::read_link(self.proc.join(format!("{pid}/cwd"))).ok()? == fs::canonicalize(&self.dir).ok()?);
+            args.get(at + 1).is_some_and(|a| a == "run") && args.get(at + 2).is_some_and(|a| a == INSTANCE) && here() == Some(true)
+        };
+        self.matching(ours)
+    }
+
+    /// Every process of it: the page's, and the one that plays.
+    fn pids(&self) -> Vec<u32> {
+        let mut pids = self.own();
+        pids.extend(self.panel());
+        pids.extend(self.bots());
+        pids
     }
 
     /// The process that plays has the log open that it writes.
@@ -120,13 +160,22 @@ impl Alas {
     }
 
     fn port(&self) -> u16 {
+        if self.hemolane.is_some() {
+            let args = self.panel().map(|pid| arguments(&self.proc, pid)).unwrap_or_default();
+            return option(&args, "--port").and_then(|p| p.parse().ok()).unwrap_or(HEMOLANE_PORT);
+        }
         let config = fs::read_to_string(self.dir.join("config/deploy.yaml")).unwrap_or_default();
         config.lines().find_map(|l| l.trim().strip_prefix("WebuiPort:")?.trim().parse().ok()).unwrap_or(PORT)
     }
 
     /// Starts its page, if it isn't there. Playing starts with a button on it.
     pub fn serve(&self) -> Result<(), String> {
-        if !self.pids().is_empty() {
+        let own = !self.own().is_empty();
+        if self.hemolane.is_some() && own {
+            // Both could play at once.
+            return Err("its own page still runs: stop the game first, then Hemolane can take over".into());
+        }
+        if own || self.panel().is_some() {
             return Ok(());
         }
         let python = self.python();
@@ -135,7 +184,17 @@ impl Alas {
         }
         // It keeps logs of its own, with the same in them.
         let mut command = Command::new("setsid");
-        command.arg("-f").arg(python).arg("gui.py").current_dir(&self.dir);
+        command.arg("-f").current_dir(&self.dir);
+        match &self.hemolane {
+            Some(home) => {
+                let program = program(home);
+                if !program.is_file() {
+                    return Err(format!("{} isn't there", program.display()));
+                }
+                command.arg(program).arg("--alas").arg(&self.dir).arg("--python").arg(python).arg("--home").arg(home);
+            }
+            None => drop(command.arg(python).arg("gui.py")),
+        }
         // What's meant for the game is none of its business.
         command.env_remove("SDL_APP_ID").env_remove("WINEPREFIX");
         let status = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| format!("setsid: {e}"))?;
@@ -144,6 +203,13 @@ impl Alas {
 
     /// Has it stop playing, the way its own button does. The page stays.
     pub fn stop(&self) -> Result<(), String> {
+        if self.panel().is_some() && self.own().is_empty() {
+            // Killed, it would count as crashed.
+            let url = format!("http://127.0.0.1:{}/api/bot/{INSTANCE}/stop", self.port());
+            let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).build();
+            let asked = ureq::Agent::new_with_config(config).post(url).header("X-Hemolane", "1").send_empty();
+            return asked.map(drop).map_err(|e| format!("Hemolane: {e}"));
+        }
         self.player().map_or(Ok(()), |pid| kill("-KILL", &[pid]))
     }
 
@@ -156,14 +222,17 @@ impl Alas {
             if pids.is_empty() {
                 return Ok(());
             }
-            if began.elapsed() > Duration::from_secs(5) {
+            // Hemolane gives what plays 5 seconds of its own.
+            let patience = Duration::from_secs(if self.hemolane.is_some() { 8 } else { 5 });
+            if began.elapsed() > patience {
                 signal = "-KILL";
             }
-            if began.elapsed() > Duration::from_secs(10) {
+            if began.elapsed() > patience + Duration::from_secs(5) {
                 return Err("ALAS didn't stop".into());
             }
-            // Some may have ended since they were found.
-            kill(signal, &pids).ok();
+            // Hemolane ends what plays by itself. Some may have ended since they were found.
+            let asked = self.panel().filter(|_| signal == "-TERM").map(|panel| [self.own(), vec![panel]].concat());
+            kill(signal, &asked.unwrap_or(pids)).ok();
             std::thread::sleep(Duration::from_millis(200));
         }
     }
@@ -195,6 +264,19 @@ impl Alas {
 /// Whether a window shows its page, as browsers name those of a single page.
 pub fn is_window(app_id: &str) -> bool {
     app_id.contains("127.0.0.1")
+}
+
+/// Hemolane's program, where its README has it built.
+fn program(hemolane: &Path) -> PathBuf {
+    hemolane.join("build/hemolane")
+}
+
+/// The value of `--name value` or `--name=value`.
+fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().enumerate().find_map(|(i, arg)| match arg.strip_prefix(name)? {
+        "" => args.get(i + 1).map(String::as_str),
+        rest => rest.strip_prefix('='),
+    })
 }
 
 fn is_log(file: &Path) -> bool {
@@ -252,7 +334,24 @@ pub(crate) mod testing {
         // Keeps the name it's called by, and plays once there's a file for it.
         std::os::unix::fs::symlink("/bin/sh", dir.join(".venv/bin/python")).unwrap();
         fs::write(dir.join("gui.py"), "while :; do [ -e play ] && exec 3>>\"$PWD/log/2026-01-02_alas.txt\"; sleep 0.1; done\n").unwrap();
-        Alas::new(dir.to_str().unwrap())
+        Alas::new(dir.to_str().unwrap(), "")
+    }
+
+    /// The same with a Hemolane beside it, which plays once there's a file for it too.
+    pub fn fake_hemolane(dir: &Path) -> Alas {
+        let alas = fake(dir);
+        let home = dir.join("hemolane");
+        for sub in ["build", "bridge"] {
+            fs::create_dir_all(home.join(sub)).unwrap();
+        }
+        let bridge = home.join("bridge/panel_bridge.py");
+        fs::write(&bridge, "exec 3>>\"$PWD/log/2026-01-02_alas.txt\"; while :; do sleep 0.1; done\n").unwrap();
+        let bot = format!("\"$PWD/.venv/bin/python\" \"{}\" run alas state & bot=$!", bridge.display());
+        let script = format!("#!/bin/sh\ntrap 'kill $bot; exit' TERM\nwhile [ ! -e play ]; do sleep 0.1; done\n{bot}\nwhile :; do sleep 0.1; done\n");
+        let program = program(&home);
+        fs::write(&program, script).unwrap();
+        Command::new("chmod").arg("+x").arg(program).status().unwrap();
+        Alas { hemolane: Some(home), ..alas }
     }
 
     /// Presses the button on its page.
@@ -272,7 +371,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{fake, play, wait};
+    use super::testing::{fake, fake_hemolane, play, wait};
     use super::*;
 
     #[test]
@@ -311,5 +410,65 @@ mod tests {
         wait(|| alas.player().is_none());
         alas.quit().unwrap();
         assert!(alas.pids().is_empty());
+    }
+
+    #[test]
+    fn hemolane_stands_in_for_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let alas = fake_hemolane(dir.path());
+        assert_eq!((alas.doing(), alas.port()), (Doing::Nothing, HEMOLANE_PORT));
+        alas.serve().unwrap();
+        wait(|| alas.panel().is_some());
+        assert!(alas.own().is_empty() && !alas.doing().plays(), "only the page starts");
+        let before = alas.panel();
+        alas.serve().unwrap();
+        assert_eq!(alas.panel(), before, "left alone while it's there");
+        play(&alas);
+        assert_eq!(alas.bots().len(), 1);
+        let other = Alas { dir: dir.path().into(), ..alas.clone() };
+        assert!(other.pids().is_empty(), "another ALAS's");
+        alas.quit().unwrap();
+        assert!(alas.pids().is_empty());
+    }
+
+    #[test]
+    fn hemolane_waits_until_its_own_page_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let alas = fake_hemolane(dir.path());
+        Alas { hemolane: None, ..alas.clone() }.serve().unwrap();
+        wait(|| !alas.own().is_empty());
+        assert!(alas.serve().is_err() && alas.panel().is_none());
+        play(&alas);
+        alas.stop().unwrap();
+        wait(|| !alas.doing().plays());
+        alas.quit().unwrap();
+        assert!(alas.pids().is_empty());
+    }
+
+    #[test]
+    fn hemolane_is_asked_to_stop() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let alas = fake_hemolane(dir.path());
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        // Started by hand, from its own folder.
+        let mut command = Command::new("build/hemolane");
+        command.args(["--alas=../alas", "--port", &port.to_string()]).current_dir(alas.hemolane.as_ref().unwrap());
+        let mut panel = command.spawn().unwrap();
+        wait(|| alas.panel().is_some());
+        assert_eq!(alas.port(), port);
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).unwrap();
+            stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+            String::from_utf8_lossy(&request[..read]).to_lowercase()
+        });
+        alas.stop().unwrap();
+        let asked = asked.join().unwrap();
+        assert!(asked.starts_with("post /api/bot/alas/stop ") && asked.contains("x-hemolane: 1"), "{asked}");
+        panel.kill().unwrap();
+        panel.wait().unwrap();
     }
 }

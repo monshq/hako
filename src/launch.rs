@@ -445,7 +445,7 @@ fn config_environment(config: &Path) -> Result<Environment, String> {
     const SCRIPT: &str = r#"
         exec 3>&1 >/dev/null </dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' HEMOLANE='' ARGS=() CATEGORIES=()
         source "$1" 3>&-
         env -0 >&3
     "#;

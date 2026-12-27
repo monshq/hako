@@ -63,6 +63,8 @@ pub struct Game {
     pub android: String,
     /// `ALAS=`: the folder of AzurLaneAutoScript, which then starts along with the game, or empty.
     pub alas: String,
+    /// `HEMOLANE=`: the folder of Hemolane, to show instead of ALAS's own page, or empty.
+    pub hemolane: String,
 }
 
 impl Game {
@@ -71,7 +73,7 @@ impl Game {
     }
 
     pub fn alas(&self) -> Option<Alas> {
-        (!self.alas.is_empty()).then(|| Alas::new(&self.alas))
+        (!self.alas.is_empty()).then(|| Alas::new(&self.alas, &self.hemolane))
     }
 }
 
@@ -113,9 +115,9 @@ for __f in "$1"/*.conf; do
     __err=$(
         exec 2>&1 >/dev/null
         set -euo pipefail
-        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' ARGS=() CATEGORIES=()
+        NAME='' EXE='' APPID='' PROTON='' GPU=nvidia COVER='' SAVES='' ANDROID='' ALAS='' HEMOLANE='' ARGS=() CATEGORIES=()
         source "$__f" 3>&-
-        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" "$SAVES" "$ANDROID" "$ALAS" \
+        printf '%s\0' ok "$__slug" "$NAME" "$EXE" "$APPID" "$PROTON" "$GPU" "$COVER" "$SAVES" "$ANDROID" "$ALAS" "$HEMOLANE" \
             "${#ARGS[@]}" "${ARGS[@]}" "${#CATEGORIES[@]}" "${CATEGORIES[@]}" >&3
     )
     __status=$?
@@ -171,6 +173,7 @@ fn parse(out: &[u8]) -> Option<Library> {
                     saves: fields.next()?,
                     android: fields.next()?,
                     alas: fields.next()?,
+                    hemolane: fields.next()?,
                     args: array(&mut fields)?,
                     categories: array(&mut fields)?.into_iter().filter(|c| !c.is_empty()).collect(),
                     cover: None,

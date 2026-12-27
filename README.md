@@ -63,6 +63,7 @@ written by hand, with the app's package instead of a program:
 NAME="Azur Lane"
 ANDROID="com.YoStarEN.AzurLane"
 ALAS="$HOME/projects/AzurLaneAutoScript" # optional
+HEMOLANE="$HOME/projects/hemolane"       # optional, with ALAS
 CATEGORIES=("Android")
 ```
 
@@ -74,6 +75,9 @@ Stopping it stops Waydroid too, unless another app is open in it. With `ALAS=`,
 the page of [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) opens along with the game;
 playing starts with the button there, and all of it stops with the game. Its instance has to be the one
 called `alas`. What it plays doesn't count as playtime.
+
+With `HEMOLANE=`, that page is [Hemolane](https://github.com/monshq/hemolane) instead, which has to be
+built in that folder. It doesn't start while ALAS's own page still runs, since both could play at once.
 
 A paused Waydroid is restarted before that: Android doesn't always survive waking up.
 
