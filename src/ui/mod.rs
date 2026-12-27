@@ -12,7 +12,7 @@ mod spinner;
 mod view;
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use rune::{App, AppSpec, Image, ImageCache, Key, KeyEvent, PointerPress, Surface
 use rune_kit::AnsiLog;
 
 use crate::alas::Doing;
+use crate::curate::Change;
 use crate::filter::{self, Category, Filter};
 use crate::discover::Model;
 use crate::folders;
@@ -98,6 +99,8 @@ pub struct State {
     alas: HashMap<String, Doing>,
     /// Background jobs that run, by what they're about.
     jobs: BTreeSet<String>,
+    /// Changes to configs, by slug: made one after the other, the first one now.
+    changes: VecDeque<(String, Change)>,
     log_text: AnsiLog,
     /// The next change takes effect without moving anything.
     snap: bool,
@@ -168,6 +171,8 @@ struct Notice {
 /// How often the time of a starting game moves on, in seconds: its stopwatch shows tenths.
 const PROGRESS_EVERY: f64 = 0.1;
 
+const CHANGING: &str = "Saving changes";
+
 /// How long good news stays.
 const NEWS_LASTS: f64 = 6.0;
 
@@ -220,6 +225,7 @@ impl State {
             waydroid: None,
             alas: HashMap::new(),
             jobs: BTreeSet::new(),
+            changes: VecDeque::new(),
             log_text: AnsiLog::new(),
             snap: false,
             frozen: false,
@@ -442,9 +448,14 @@ impl State {
         }
     }
 
+    /// What to call a game in the name of a job, which has to differ from the same job for another.
+    fn name(&self, slug: &str) -> String {
+        self.library.get(slug).map_or(slug, |g| &g.name).to_owned()
+    }
+
     fn stop(&mut self, slug: &str) {
-        let slug = slug.to_owned();
-        self.job("Stopping the game", move |launcher| launcher.stop(&slug).map(|()| String::new()));
+        let (slug, job) = (slug.to_owned(), format!("Stopping {}", self.name(slug)));
+        self.job(&job, move |launcher| launcher.stop(&slug).map(|()| String::new()));
     }
 
     fn show_folder(&mut self, slug: &str, tx: &mut Tx) {
@@ -507,8 +518,26 @@ impl State {
         }
     }
 
+    fn change_game(&mut self, slug: String, change: Change) {
+        self.changes.push_back((slug, change));
+        if self.changes.len() == 1 {
+            self.make_change();
+        }
+    }
+
+    /// Starts on the first of the changes.
+    fn make_change(&mut self) {
+        let Some((slug, change)) = self.changes.front().cloned() else { return };
+        let name = self.name(&slug);
+        self.job(CHANGING, move |launcher| launcher.change(&slug, &change).map(|()| String::new()).map_err(|e| format!("{name}: {e}")));
+    }
+
     fn done(&mut self, job: String, result: Result<String, String>) {
         self.jobs.remove(&job);
+        if job == CHANGING {
+            self.changes.pop_front();
+            self.make_change(); // Before the news, which starting would take away.
+        }
         match result {
             Ok(news) if news.is_empty() => {}
             Ok(news) => self.tell(&job, news),

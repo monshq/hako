@@ -561,6 +561,42 @@ fn an_open_log_ends_with_the_games_last_words() {
     assert!(w.rt.state.log_text.plain_text().contains("out of memory"));
 }
 
+#[test]
+fn games_are_stopped_apart_from_each_other() {
+    let mut w = Window::open();
+    w.rt.update(|s, _| {
+        s.stop("rookwood");
+        s.stop("rookwood");
+        s.stop("wintermark");
+        assert_eq!(s.jobs.len(), 2, "{:?}", s.jobs);
+    });
+    // Neither runs, so each has something to say.
+    w.until(|s| s.jobs.is_empty());
+    assert_eq!(w.rt.state.notices.len(), 2);
+}
+
+#[test]
+fn quick_changes_to_a_game_are_all_made() {
+    let (mut launcher, runner, dir) = parts();
+    let configs = dir.path().join("configs");
+    std::fs::create_dir_all(&configs).unwrap();
+    std::fs::write(configs.join("moss.conf"), "NAME=Moss\nEXE=/g/Moss.exe\n").unwrap();
+    launcher.dirs.paths.configs = configs.clone();
+    launcher.dirs.paths.cache = dir.path().join("cache");
+    let mut w = Window { rt: app(launcher, runner).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
+    w.until(|s| s.library.get("moss").is_some());
+    w.rt.update(|s, _| {
+        s.change_game("moss".into(), Change { appid: Some("42".into()), ..Change::default() });
+        s.change_game("moss".into(), Change { appid: Some("none".into()), ..Change::default() });
+        s.change_game("moss".into(), Change { gpu: Some("amd".into()), ..Change::default() });
+    });
+    w.until(|s| s.jobs.is_empty() && s.changes.is_empty());
+    let config = std::fs::read_to_string(configs.join("moss.conf")).unwrap();
+    assert!(config.contains("APPID=\"42\"") && config.contains("GPU=\"amd\""), "{config}");
+    let s = &w.rt.state;
+    assert!(s.notices.len() == 1 && s.notices[0].detail.contains("Moss: a Steam app id is a number"), "one that fails is told about");
+}
+
 /// The launcher as it is while open, without a surface. Like the surface it has no key capture of
 /// its own, so the view has to see to that.
 fn launcher() -> Window {

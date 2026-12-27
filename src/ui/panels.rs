@@ -187,17 +187,11 @@ impl State {
             proton: Some(page.proton.clone()).filter(|p| *p != game.proton),
             ..Change::default()
         };
-        let (slug, title) = (page.slug.clone(), page.name.text.trim().to_owned());
+        let slug = page.slug.clone();
         self.panel = None;
         if change != Change::default() {
-            self.change_game(slug, &title, change);
+            self.change_game(slug, change);
         }
-    }
-
-    fn change_game(&mut self, slug: String, title: &str, change: Change) {
-        self.job(&format!("Changing {title}"), move |launcher| {
-            launcher.change(&slug, &change).map(|()| String::new()).map_err(|e| e.to_string())
-        });
     }
 
     pub(super) fn open_uninstall(&mut self, slug: &str) {
@@ -231,8 +225,8 @@ impl State {
     }
 
     fn in_prefix(&mut self, tool: &str, program: &'static str, slug: &str) {
-        let slug = slug.to_owned();
-        self.job(tool, move |launcher| launcher.run_in_prefix(&slug, &[program.into()]).map(|_| String::new()));
+        let (slug, job) = (slug.to_owned(), format!("{tool} for {}", self.name(slug)));
+        self.job(&job, move |launcher| launcher.run_in_prefix(&slug, &[program.into()]).map(|_| String::new()));
     }
 }
 
@@ -852,14 +846,14 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
     let button = |label: &str| Button::new(label).variant(ButtonVariant::Neutral);
     let slug = || game.slug.clone();
     let mut tools = row().w_full().flex_wrap().gap(8.0);
-    let (cover, name) = (slug(), game.name.clone());
+    let cover = slug();
     tools = tools.child(button("Change cover…").on_press(move |_: &mut State, tx: &mut Tx| {
-        let (slug, name) = (cover.clone(), name.clone());
+        let slug = cover.clone();
         let options = FileDialogOptions { title: "A cover image".into(), ..FileDialogOptions::new() };
         tx.open_file(options.filter("Images", &["jpg", "jpeg", "png", "webp"]), move |s: &mut State, answer, _| {
             if let Some(cover) = chosen(s, answer) {
                 // Picked by hand, so it's good enough whatever its size.
-                s.change_game(slug, &name, Change { cover: Some(cover), force: true, ..Change::default() });
+                s.change_game(slug, Change { cover: Some(cover), force: true, ..Change::default() });
             }
         });
     }).build(k));
@@ -883,8 +877,8 @@ fn tools(game: &Game, running: bool, k: &Kit) -> El {
     if running && !game.is_android() {
         let ce = slug();
         tools = tools.child(button("Cheat Engine").on_press(move |s: &mut State| {
-            let slug = ce.clone();
-            s.job("Opening Cheat Engine", move |launcher| launcher.cheat_engine(&slug).map(|()| String::new()));
+            let (slug, job) = (ce.clone(), format!("Opening Cheat Engine for {}", s.name(&ce)));
+            s.job(&job, move |launcher| launcher.cheat_engine(&slug).map(|()| String::new()));
         }).build(k));
     }
     tools
