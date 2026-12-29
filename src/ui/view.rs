@@ -7,7 +7,7 @@ use rune_kit::{
 };
 
 use super::spinner::spinner;
-use super::{bolts, effects, panels::{self, Panel}, Load, LogWindow, Notice, State};
+use super::{bolts, effects, panels::{self, Panel}, Load, LogWindow, Notice, Phase, State};
 use crate::alas::Doing;
 use crate::filter::Category;
 use crate::folders;
@@ -236,10 +236,10 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         None if s.covers.contains_key(&game.slug) && s.covers[&game.slug].1.error().is_none() => art.fill(k.c.layer_02),
         None => placeholder(game, width, art),
     };
-    let activity = s.activity.get(&game.slug);
-    let starting = activity.is_some_and(|a| a.ready.is_none());
+    let phase = s.phases.get(&game.slug).filter(|_| running);
+    let starting = s.is_starting(&game.slug);
     // How long it has been starting, and how long that should take, if it's known.
-    let start = activity.filter(|_| starting).and_then(|a| Some((s.now - a.started?, a.expected)));
+    let start = if let Some(Phase::Starting(start)) = phase { Some((s.now - start.at, start.expected)) } else { None };
     let status = if starting {
         Some(Badge::new("Starting").variant(BadgeVariant::Accent))
     } else if running {
@@ -250,14 +250,14 @@ fn game_cell(s: &State, index: usize, width: f32, k: &Kit) -> El {
         None
     };
     let mut cover = el().size(width, width / COVER_RATIO).radius(RADIUS);
-    cover = match activity {
-        Some(a) => cover
-            .child(effects::slot(effects::UNDER, a, seed(&game.slug)).key("glow"))
+    cover = match phase {
+        Some(phase) => cover
+            .child(effects::slot(effects::UNDER, phase, seed(&game.slug)).key("glow"))
             .child(art)
-            .child(effects::slot(effects::OVER, a, seed(&game.slug)).key("arcs")),
+            .child(effects::slot(effects::OVER, phase, seed(&game.slug)).key("arcs")),
         None => cover.child(art),
     };
-    if activity.and_then(|a| a.started).is_some_and(|at| s.now - at < LIFT_LASTS) {
+    if phase.and_then(Phase::started).is_some_and(|at| s.now - at < LIFT_LASTS) {
         cover = cover.sequence(Sequence::new(LIFT).release());
     }
     if let Some(badge) = status {
@@ -369,7 +369,7 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
         })
     };
     let has_saves = s.library.get(slug).is_some_and(|g| !g.saves.is_empty());
-    let play = if s.is_running(slug) {
+    let play = if s.is_active(slug) {
         item("Stop", |s, slug, _| s.stop(slug))
     } else {
         item("Play", |s, slug, _| s.launch(slug))
@@ -391,7 +391,7 @@ fn game_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .item(item("Show save files", |s, slug, tx| s.show_saves(slug, tx)).disabled(!has_saves))
         .item(item("Settings…", |s, slug, _| s.open_game(slug)).shortcut("Ctrl+E"))
         .separator()
-        .item(item("Uninstall…", |s, slug, _| s.open_uninstall(slug)).danger(true).disabled(s.is_running(slug)))
+        .item(item("Uninstall…", |s, slug, _| s.open_uninstall(slug)).danger(true).disabled(s.is_active(slug)))
         .build(k, layer);
 }
 

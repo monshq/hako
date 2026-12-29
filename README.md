@@ -71,6 +71,7 @@ Launching one starts Waydroid if need be, waits until Android can reach the app'
 window. On niri, Hako counts the game as running while its own window is open, even if launched
 outside Hako. Enable per-app windows with `waydroid prop set persist.waydroid.multi_windows true`
 so Hako can identify the game. A shared Waydroid window doesn't count.
+With its window closed while ALAS plays on, it can be stopped but not started again.
 Stopping it stops Waydroid too, unless another app is open in it. With `ALAS=`,
 the page of [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript) opens along with the game;
 playing starts with the button there, and all of it stops with the game. Its instance has to be the one
@@ -221,7 +222,7 @@ Compass and Static Bloom fail, the rest "run" for a minute):
 - `src/ui/` is the window. `backend.rs` runs the above on threads; `view.rs` is the grid, `panels.rs`
   the settings and the game page, `bolts.rs` the digits of start times, `effects.rs` the light around covers, `backdrop.rs` the blurred
   picture behind them, `popup.rs` the launcher with its tray icon, `android.rs` what's
-  above Android games.
+  above Android games. `phase.rs` tells how far along a game is, from its launch to its end.
 
 Rune is pinned to one `dev` revision in `Cargo.toml`, with a note there on why not a newer one. To
 move it, change every `rev`, compare `[patch.crates-io]` with Rune's own, and open a real window:

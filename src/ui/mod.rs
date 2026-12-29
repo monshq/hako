@@ -6,6 +6,7 @@ mod backend;
 mod bolts;
 mod effects;
 mod panels;
+mod phase;
 mod popup;
 mod scenes;
 mod spinner;
@@ -27,13 +28,14 @@ use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{Cover, Game, Library};
 use crate::playtime::Played;
-use crate::process::{Exit, Runner};
+use crate::process::{Exit, Runner, Seen};
 use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
 use crate::startup;
 use crate::waydroid::Status;
 use backend::{Backend, Event};
 use panels::{Panel, Review};
+use phase::{Phase, Start};
 pub use popup::run as run_launcher;
 use popup::Popup;
 
@@ -60,12 +62,8 @@ pub struct State {
     categories: Vec<Category>,
     /// How many columns the last view laid out; Up and Down move by it.
     columns: Cell<usize>,
-    /// Started here and not over yet.
-    launched: BTreeSet<String>,
-    /// Seen running, however started.
-    running: BTreeSet<String>,
-    /// When each running game started and showed up, for the effects around its cover.
-    activity: HashMap<String, Activity>,
+    /// How far along each game is that was started here or seen running.
+    phases: HashMap<String, Phase>,
     /// The blurred cover behind the grid, and its game.
     backdrop: Option<(String, Image)>,
     /// When the selection last moved to another game; the backdrop follows once it rests.
@@ -135,19 +133,6 @@ struct Models {
     trouble: Option<String>,
 }
 
-/// Moments on the window's clock.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Activity {
-    /// When it was launched from this window; `None` for games found running.
-    started: Option<f64>,
-    /// When it showed up on screen.
-    ready: Option<f64>,
-    /// How many seconds it should take from one to the other, going by the last times.
-    expected: Option<f64>,
-    /// What its time is kept under, going by how Waydroid was at the launch.
-    key: String,
-}
-
 /// How long the selection rests before the backdrop follows, so it doesn't flicker through every
 /// cover while an arrow key is held.
 const BACKDROP_REST: f64 = 0.6;
@@ -203,9 +188,7 @@ impl State {
             selected: 0,
             categories: filter::categories(&[]),
             columns: Cell::new(1),
-            launched: BTreeSet::new(),
-            running: BTreeSet::new(),
-            activity: HashMap::new(),
+            phases: HashMap::new(),
             backdrop: None,
             moved: f64::MIN,
             now: 0.0,
@@ -246,30 +229,47 @@ impl State {
         self.visible.get(self.selected).map(|&i| &self.library.games[i])
     }
 
+    /// Whether it's starting or there to play.
     fn is_running(&self, slug: &str) -> bool {
-        self.launched.contains(slug) || self.running.contains(slug)
+        self.phases.get(slug).is_some_and(|p| *p != Phase::Background)
     }
 
-    /// Brings `activity` in line with what runs, after either set changed. `ready` are the games
-    /// seen on screen.
-    fn track_activity(&mut self, ready: &BTreeSet<String>) {
-        let (launched, running, now) = (&self.launched, &self.running, self.now);
-        self.activity.retain(|slug, _| launched.contains(slug) || running.contains(slug));
-        for slug in launched {
-            self.activity.entry(slug.clone()).or_insert_with(|| {
-                let key = self.library.get(slug).map_or_else(|| slug.clone(), |g| startup::key(g, self.waydroid.as_ref()));
-                let expected = self.backend.as_ref().and_then(|b| b.expected_start(&key));
-                Activity { started: Some(now), ready: None, expected, key }
-            });
+    /// Whether there's something to stop: it runs, or is looked after without a window.
+    fn is_active(&self, slug: &str) -> bool {
+        self.phases.contains_key(slug)
+    }
+
+    fn is_starting(&self, slug: &str) -> bool {
+        self.phases.get(slug).is_some_and(Phase::is_starting)
+    }
+
+    fn set_phase(&mut self, slug: &str, phase: Option<Phase>) {
+        match phase {
+            Some(phase) => drop(self.phases.insert(slug.to_owned(), phase)),
+            None => drop(self.phases.remove(slug)),
         }
-        for slug in running {
-            let a = self.activity.entry(slug.clone()).or_insert(Activity { ready: Some(now), ..Activity::default() });
-            if ready.contains(slug) && a.ready.is_none() {
-                a.ready = Some(now);
-                if let Some((backend, started)) = self.backend.as_ref().zip(a.started) {
-                    backend.started(&a.key, now - started);
-                }
+    }
+
+    fn starts(&mut self, slug: &str) {
+        let key = self.library.get(slug).map_or_else(|| slug.to_owned(), |g| startup::key(g, self.waydroid.as_ref()));
+        let expected = self.backend.as_ref().and_then(|b| b.expected_start(&key));
+        self.set_phase(slug, Some(Phase::Starting(Start { at: self.now, expected, key })));
+    }
+
+    /// Takes in what the watcher saw of all games.
+    fn looked(&mut self, seen: &BTreeMap<String, Seen>) {
+        let slugs: BTreeSet<String> = self.phases.keys().chain(seen.keys()).cloned().collect();
+        for slug in slugs {
+            let before = self.phases.remove(&slug);
+            let after = Phase::after_look(before.clone(), seen.get(&slug).copied(), self.now);
+            if let (Some(Phase::Starting(start)), Some(Phase::Running { ready, .. }), Some(backend)) = (&before, &after, &self.backend) {
+                backend.started(&start.key, ready - start.at);
             }
+            self.set_phase(&slug, after);
+        }
+        let waiting = self.popup.as_ref().and_then(|p| p.waiting.as_ref());
+        if waiting.is_some_and(|slug| seen.get(slug) == Some(&Seen::Ready)) {
+            self.close_popup();
         }
     }
 
@@ -424,7 +424,7 @@ impl State {
 
     fn launch(&mut self, slug: &str) {
         let Some(name) = self.library.get(slug).map(|g| g.name.clone()) else { return };
-        if self.popup.is_some() && self.activity.get(slug).is_some_and(|a| a.ready.is_none()) {
+        if self.popup.is_some() && self.is_starting(slug) {
             return; // The second click of a double one.
         }
         self.notices.retain(|n| n.slug != slug);
@@ -432,13 +432,16 @@ impl State {
             self.tell(slug, format!("{name} is already running"));
             return;
         }
+        if self.is_active(slug) {
+            self.tell(slug, format!("{name} still runs without a window. Stop it to start it again"));
+            return;
+        }
         if let Some(backend) = &self.backend {
-            self.launched.insert(slug.to_owned());
             backend.launch(slug);
             if let Some(popup) = &mut self.popup {
                 popup.waiting = Some(slug.to_owned());
             }
-            self.track_activity(&BTreeSet::new());
+            self.starts(slug);
         }
     }
 
@@ -484,15 +487,9 @@ impl State {
         }
     }
 
-    fn exited(&mut self, slug: String, exit: Exit) {
-        self.launched.remove(&slug);
-        // The Android window and the runner can close in either order.
-        if !self.library.get(&slug).is_some_and(Game::is_android) {
-            self.running.remove(&slug);
-        }
-        if !self.running.contains(&slug) {
-            self.activity.remove(&slug);
-        }
+    fn exited(&mut self, slug: String, exit: Exit, seen: Option<Seen>) {
+        let before = self.phases.remove(&slug);
+        self.set_phase(&slug, Phase::after_exit(before, seen, self.now));
         if let Some(popup) = &mut self.popup {
             popup.waiting.take_if(|waiting| *waiting == slug);
         }
@@ -572,7 +569,7 @@ impl State {
         let text = wingame.log(slug);
         let text = if text.trim().is_empty() { "Nothing logged yet." } else { &text };
         let path = Some(wingame.log_path(slug)).filter(|p| p.is_file());
-        self.log = Some(LogWindow { title: format!("{name} log"), slug: Some(slug.to_owned()), path, live: self.is_running(slug) });
+        self.log = Some(LogWindow { title: format!("{name} log"), slug: Some(slug.to_owned()), path, live: self.is_active(slug) });
         self.log_due = self.now + 1.0;
         self.log_text = AnsiLog::parse(text);
     }
@@ -607,23 +604,14 @@ impl State {
             // A failed reload keeps the games already shown.
             Event::Loaded(Err(_)) if self.load == Load::Ready => return false,
             Event::Loaded(Err(e)) => self.load = Load::Failed(e),
-            Event::Running { running, ready } => {
-                // ALAS may keep the runner alive after the game window closes.
-                self.launched.retain(|slug| !ready.contains(slug) || !self.library.get(slug).is_some_and(Game::is_android));
-                self.running = running;
-                self.track_activity(&ready);
-                let waiting = self.popup.as_ref().and_then(|p| p.waiting.as_ref());
-                if waiting.is_some_and(|slug| ready.contains(slug)) {
-                    self.close_popup();
-                }
-            }
+            Event::Running(seen) => self.looked(&seen),
             Event::Android { waydroid, alas } => {
                 // Its numbers hardly ever stand still, but mostly nobody sees them.
                 let news = alas != self.alas || self.shows_android();
                 (self.waydroid, self.alas) = (waydroid, alas);
                 return news;
             }
-            Event::Exited { slug, exit } => self.exited(slug, exit),
+            Event::Exited { slug, exit, seen } => self.exited(slug, exit, seen),
             Event::Played(played) if played == self.played => return false,
             Event::Played(played) => {
                 self.played = played;
@@ -670,7 +658,7 @@ impl State {
     /// Moves the bars and stopwatches of starting games on, while anyone can see them.
     fn follow_starts(&mut self, tx: &mut Tx) -> bool {
         let hidden = self.popup.as_ref().is_some_and(|p| !p.open);
-        if hidden || !self.activity.values().any(|a| a.ready.is_none()) {
+        if hidden || !self.phases.values().any(Phase::is_starting) {
             return false;
         }
         let wait = self.progress_due - self.now;
@@ -686,7 +674,7 @@ impl State {
     /// last lines tell why.
     fn follow_log(&mut self, tx: &mut Tx) -> bool {
         let Some(slug) = self.log.as_ref().and_then(|l| l.slug.clone()) else { return false };
-        let running = self.is_running(&slug);
+        let running = self.is_active(&slug);
         let was_live = self.log.as_mut().is_some_and(|l| std::mem::replace(&mut l.live, running));
         if running {
             let wait = self.log_due - self.now;

@@ -1,7 +1,7 @@
 //! States for headless snapshots (`--scene NAME`). They load whatever library the environment
 //! points at, so run them on `fixtures/` (see the README) to keep real games out of pictures.
 
-use super::{Load, Models, ProtonUpdate, Notice, Popup, State};
+use super::{Load, Models, ProtonUpdate, Notice, Phase, Popup, Start, State};
 use crate::alas::Doing;
 use crate::discover::Model;
 use crate::filter::Category;
@@ -29,37 +29,24 @@ pub(super) const SCENES: &[Scene] = &[
     ("no-results", |s| search(s, "zzzz")),
     ("running", |s| {
         load(s);
-        s.running.extend(s.visible.iter().take(2).map(|&i| s.library.games[i].slug.clone()));
-        s.track_activity(&s.running.clone());
-        for activity in s.activity.values_mut() {
-            activity.ready = Some(-10.0); // Long enough ago for the glow to be all there.
+        for i in s.visible.iter().take(2) {
+            // Long enough ago for the glow to be all there.
+            s.phases.insert(s.library.games[*i].slug.clone(), Phase::Running { started: None, ready: -10.0 });
         }
     }),
     // Launched at 0 s and on screen at 2.5 s, to watch the whole sequence.
     ("launching", |s| {
         load(s);
-        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
-        s.track_activity(&Default::default());
-        for activity in s.activity.values_mut() {
-            activity.ready = Some(2.5);
-        }
+        phase(s, Phase::Running { started: Some(0.0), ready: 2.5 });
     }),
     // Two thirds into a start of the usual length.
     ("starting", |s| {
         load(s);
-        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
-        s.track_activity(&Default::default());
-        for activity in s.activity.values_mut() {
-            (activity.started, activity.expected) = (Some(-20.0), Some(30.0));
-        }
+        phase(s, Phase::Starting(Start { at: -20.0, expected: Some(30.0), key: String::new() }));
     }),
     ("first-start", |s| {
         load(s);
-        s.launched.extend(s.selected_game().map(|g| g.slug.clone()));
-        s.track_activity(&Default::default());
-        for activity in s.activity.values_mut() {
-            activity.started = Some(-9.6);
-        }
+        phase(s, Phase::Starting(Start { at: -9.6, expected: None, key: String::new() }));
     }),
     ("android", |s| {
         load(s);
@@ -68,8 +55,8 @@ pub(super) const SCENES: &[Scene] = &[
     ("android-stopped", |s| {
         load(s);
         android(s);
-        (s.waydroid, s.running) = (None, Default::default());
-        s.activity.clear();
+        s.waydroid = None;
+        s.phases.clear();
         s.alas.values_mut().for_each(|doing| *doing = Doing::NeedsYou { since: "08:05".into() });
     }),
     ("failed", failed),
@@ -192,10 +179,16 @@ pub(super) fn android(s: &mut State) {
     s.set_library(library);
     s.waydroid = Some(Status { paused: false, minutes: 192, memory: Some(2_910_000_000), cpu: Some(64) });
     s.alas.insert("harbor-lights".into(), Doing::Waiting { task: "Research".into(), until: "12:16".into() });
-    s.running.insert("harbor-lights".into());
-    s.track_activity(&s.running.clone());
+    s.phases.insert("harbor-lights".into(), Phase::Running { started: None, ready: s.now });
     for (_, image) in s.covers.values() {
         image.wait().ok();
+    }
+}
+
+/// Puts the selected game in a phase.
+fn phase(s: &mut State, phase: Phase) {
+    if let Some(slug) = s.selected_game().map(|g| g.slug.clone()) {
+        s.phases.insert(slug, phase);
     }
 }
 

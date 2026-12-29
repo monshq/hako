@@ -1,7 +1,7 @@
 //! The threads behind the window: loading the library, running games, watching which ones run.
 //! They report through a channel that the window drains in `poll`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -18,7 +18,7 @@ use crate::folders;
 use crate::launch::Launcher;
 use crate::library::{self, Game, Library};
 use crate::playtime::{Played, Records};
-use crate::process::{self, Exit, Readiness, Runner};
+use crate::process::{self, Exit, Readiness, Runner, Seen, Stage};
 use crate::proton::{self, Step};
 use crate::settings::{Agent, GameFolder, Settings, write_whole};
 use crate::startup::Starts;
@@ -39,11 +39,12 @@ const SIZES_LAST: Duration = Duration::from_secs(600);
 #[derive(Debug)]
 pub enum Event {
     Loaded(Result<Library, String>),
-    /// `ready` are the running games that also have shown up on screen.
-    Running { running: BTreeSet<String>, ready: BTreeSet<String> },
+    /// What was seen of each game, without those that don't run.
+    Running(BTreeMap<String, Seen>),
     /// How Waydroid does, or `None` while it's stopped, and the ALAS of each game that has one.
     Android { waydroid: Option<Status>, alas: HashMap<String, Doing> },
-    Exited { slug: String, exit: Exit },
+    /// A game started here ended, or at least its runner did: `seen` is from after that.
+    Exited { slug: String, exit: Exit, seen: Option<Seen> },
     Played(HashMap<String, Played>),
     /// How many seconds games take to start, for those that were started before, by `startup::key`.
     Starts(HashMap<String, f64>),
@@ -88,9 +89,11 @@ pub enum Place {
 
 enum Watch {
     Games(Vec<Game>),
-    /// Something was just launched: look often for a moment.
-    Launched,
-    Now,
+    /// A game was just launched here: look often until it's there.
+    Launched(String),
+    /// The runner of one ended. The window hears of it from the watcher, after another look, so
+    /// that nothing it saw before can come later.
+    Exited(String, Exit),
 }
 
 #[derive(Clone)]
@@ -257,14 +260,13 @@ impl Backend {
     pub fn launch(&self, slug: &str) {
         let (runner, slug, data) = (self.runner.clone(), slug.to_owned(), self.launcher.dirs.data.clone());
         let (reports, watcher) = (self.reports.clone(), self.watcher.clone());
-        watcher.send(Watch::Launched).ok();
+        watcher.send(Watch::Launched(slug.clone())).ok();
         thread::spawn(move || {
             let exit = match runner.launch(&slug) {
                 Ok(game) => game.wait(),
                 Err(e) => Exit::Failed { title: "failed to start", reason: e.to_string() },
             };
-            reports.send(Event::Exited { slug, exit });
-            watcher.send(Watch::Now).ok();
+            watcher.send(Watch::Exited(slug, exit)).ok();
             reports.send(Event::Played(Records::new(&data).totals()));
         });
     }
@@ -294,17 +296,45 @@ impl Backend {
     }
 }
 
+/// Puts together what was found out about each game.
+fn seen(
+    games: &[Game],
+    stages: &BTreeMap<String, Stage>,
+    ready: &BTreeSet<String>,
+    launched: &BTreeMap<String, Instant>,
+    looked_after: &BTreeSet<String>,
+) -> BTreeMap<String, Seen> {
+    let is_android = |slug: &str| games.iter().any(|g| g.slug == slug && g.is_android());
+    let runners = looked_after.iter().map(|slug| (slug, Seen::Runner));
+    // A Windows game lives as long as its runner, even if its processes can't be told from others.
+    let children = launched.keys().map(|slug| (slug, if is_android(slug) { Seen::Runner } else { Seen::Running }));
+    let running = stages.keys().map(|slug| (slug, if ready.contains(slug) { Seen::Ready } else { Seen::Running }));
+    // Later ones say more, and take the place of earlier ones.
+    runners.chain(children).chain(running).map(|(slug, seen)| (slug.clone(), seen)).collect()
+}
+
 fn watch(orders: &Receiver<Watch>, reports: &Reports, waydroid: &Waydroid) {
     let (mut meter, mut looked, mut android) = (Meter::default(), None::<Instant>, None);
-    let (mut games, mut last) = (Vec::new(), (BTreeSet::new(), BTreeSet::new()));
+    let (mut games, mut last) = (Vec::new(), BTreeMap::new());
+    // The games whose runners were started here and haven't ended, and when.
+    let mut launched = BTreeMap::<String, Instant>::new();
     let mut readiness = Readiness::default();
     let mut hurry_until = Instant::now();
     loop {
-        let hurry = readiness.waiting() || Instant::now() < hurry_until;
+        // An Android game runs only once its window is there, which can take a while.
+        let starting = |(slug, at): (&String, &Instant)| last.get(slug) != Some(&Seen::Ready) && at.elapsed() < Readiness::GIVE_UP;
+        let hurry = readiness.waiting() || launched.iter().any(starting) || Instant::now() < hurry_until;
+        let mut exited = None;
         match orders.recv_timeout(if hurry { WATCH_STARTING } else { WATCH_EVERY }) {
             Ok(Watch::Games(new)) => games = new,
-            Ok(Watch::Launched) => hurry_until = Instant::now() + WATCH_EVERY,
-            Ok(Watch::Now) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(Watch::Launched(slug)) => drop(launched.insert(slug, Instant::now())),
+            Ok(Watch::Exited(slug, exit)) => {
+                launched.remove(&slug);
+                // Its last processes may still be on their way out.
+                hurry_until = Instant::now() + WATCH_EVERY;
+                exited = Some((slug, exit));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         let has_android = games.iter().any(Game::is_android);
@@ -315,10 +345,14 @@ fn watch(orders: &Receiver<Watch>, reports: &Reports, waydroid: &Waydroid) {
             windows = window_ids();
         }
         let ready = readiness.update(&games, &stages, windows.as_deref(), Instant::now());
-        let seen = (stages.into_keys().collect(), ready);
+        let seen = seen(&games, &stages, &ready, &launched, &process::looked_after(&games, Path::new("/proc")));
         if seen != last {
             last.clone_from(&seen);
-            reports.send(Event::Running { running: seen.0, ready: seen.1 });
+            reports.send(Event::Running(seen));
+        }
+        if let Some((slug, exit)) = exited {
+            let seen = last.get(&slug).copied();
+            reports.send(Event::Exited { slug, exit, seen });
         }
         if has_android && looked.is_none_or(|at| at.elapsed() >= ANDROID_EVERY) {
             looked = Some(Instant::now());
@@ -331,5 +365,26 @@ fn watch(orders: &Receiver<Watch>, reports: &Reports, waydroid: &Waydroid) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_seen_of_a_game_is_the_most_that_is_known() {
+        let game = |slug: &str, android: &str| Game { slug: slug.into(), android: android.into(), ..Game::default() };
+        let games = [game("moss", ""), game("iron", ""), game("azur", "com.example.Azur"), game("lane", "com.example.Lane")];
+        let set = |slugs: &[&str]| slugs.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        let look = |running: &[&str], ready: &[&str], launched: &[&str], looked_after: &[&str]| {
+            let stages = running.iter().map(|s| ((*s).to_owned(), Stage::Game)).collect();
+            let launched = launched.iter().map(|s| ((*s).to_owned(), Instant::now())).collect();
+            seen(&games, &stages, &set(ready), &launched, &set(looked_after))
+        };
+        let expect = |all: &[(&str, Seen)]| all.iter().map(|(s, seen)| ((*s).to_owned(), *seen)).collect::<BTreeMap<_, _>>();
+        assert_eq!(look(&["moss", "iron"], &["iron"], &["moss", "iron"], &[]), expect(&[("moss", Seen::Running), ("iron", Seen::Ready)]));
+        assert_eq!(look(&[], &[], &["moss", "azur"], &["lane"]), expect(&[("moss", Seen::Running), ("azur", Seen::Runner), ("lane", Seen::Runner)]));
+        assert_eq!(look(&["azur"], &["azur"], &["azur"], &["azur"]), expect(&[("azur", Seen::Ready)]));
     }
 }

@@ -710,7 +710,7 @@ fn proton_section(s: &State, k: &Kit) -> El {
 
 fn game_page(s: &State, page: &GamePage, game: &Game, size: (f32, f32), k: &Kit, layer: &mut Vec<El>) {
     let mut menus = Vec::new();
-    let running = s.is_running(&game.slug);
+    let running = s.is_active(&game.slug);
     let input = |edit: &TextEdit, label: &str| TextInput::new(edit).label(label).width(None);
     let field = |label: &str, control: El| Field::new().label(label).control(control).build(k);
     let mut fields = col().w_full().gap(16.0);

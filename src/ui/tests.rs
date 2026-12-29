@@ -62,6 +62,11 @@ impl Window {
     }
 }
 
+/// A look at what runs that found one game.
+fn seen(slug: &str, seen: Seen) -> BTreeMap<String, Seen> {
+    [(slug.to_owned(), seen)].into()
+}
+
 #[test]
 fn covers_appear_once_decoded_without_any_input() {
     let mut w = Window::open();
@@ -180,7 +185,7 @@ fn one_click_does_nothing_and_a_double_click_launches() {
     w.rt.pointer_move(x, y);
     // Nothing is really launched here: the notice about it already running stands in for that.
     w.rt.state.backend = None;
-    w.rt.state.running.insert("cinder-salt".into());
+    w.rt.state.phases.insert("cinder-salt".into(), Phase::Running { started: None, ready: 0.0 });
     click(&mut w);
     assert!(w.rt.state.notices.is_empty());
     click(&mut w);
@@ -195,8 +200,7 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     w.type_text("kitefall");
     w.key(Key::Enter);
     assert!(w.rt.state.is_running("kitefall"), "shown as running from the first moment");
-    let activity = &w.rt.state.activity["kitefall"];
-    assert!(activity.started.is_some() && activity.ready.is_none(), "still starting: {activity:?}");
+    assert!(w.rt.state.is_starting("kitefall"));
     let pid = |_: &State| pid_of(r"S:\games\Kitefall\Game.exe");
     w.until(|s| pid(s).is_some());
     let pid = pid(&w.rt.state).unwrap();
@@ -207,13 +211,11 @@ fn a_running_game_is_seen_and_outlives_the_window() {
     drop(w);
 
     let mut reopened = Window::open();
-    reopened.until(|s| s.running.contains("kitefall"));
-    assert!(reopened.rt.state.launched.is_empty(), "found by looking, not by having started it");
+    reopened.until(|s| s.is_running("kitefall"));
     std::process::Command::new("kill").arg(&pid).status().unwrap();
-    let activity = &reopened.rt.state.activity["kitefall"];
-    assert!(activity.started.is_none() && activity.ready.is_some(), "no launch animation for it: {activity:?}");
+    let phase = &reopened.rt.state.phases["kitefall"];
+    assert!(matches!(phase, Phase::Running { started: None, .. }), "no launch animation for it: {phase:?}");
     reopened.until(|s| !s.is_running("kitefall"));
-    assert!(reopened.rt.state.activity.is_empty());
 }
 
 fn pid_of(program: &str) -> Option<String> {
@@ -505,11 +507,10 @@ fn effects_keep_the_time_of_launches_however_long_the_window_rested() {
     w.rt.frame_after_gap(600.0);
     w.rt.frame(1.0 / 60.0);
     w.rt.update(|s, _| {
-        s.running.insert("rookwood".into());
-        s.track_activity(&["rookwood".to_owned()].into());
+        s.looked(&seen("rookwood", Seen::Ready));
     });
     w.rt.frame(1.0 / 60.0);
-    let ready = w.rt.state.activity["rookwood"].ready.unwrap() as f32;
+    let ready = w.rt.state.phases["rookwood"].ready().unwrap() as f32;
     let since = effects::clock(&w.rt) - ready;
     assert!((0.0..1.0).contains(&since), "{since}");
 }
@@ -549,13 +550,13 @@ fn an_open_log_ends_with_the_games_last_words() {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "started\n").unwrap();
     w.rt.update(|s, _| {
-        s.launched.insert("rookwood".into());
+        s.starts("rookwood");
         s.open_log("rookwood");
     });
     w.rt.frame(1.0 / 60.0);
     std::fs::write(&file, "started\nout of memory\n").unwrap();
     w.rt.update(|s, _| {
-        s.handle(Event::Exited { slug: "rookwood".into(), exit: Exit::Closed });
+        s.handle(Event::Exited { slug: "rookwood".into(), exit: Exit::Closed, seen: None });
     });
     w.rt.frame(1.0 / 60.0);
     assert!(w.rt.state.log_text.plain_text().contains("out of memory"));
@@ -628,10 +629,9 @@ fn the_launcher_starts_a_game_with_one_click_and_goes_once_it_runs() {
         assert!(w.rt.state.notices.is_empty(), "a double click is as good as one");
     }
     // Sent by hand, since a window that never opens takes a while to give up on.
-    let games = || BTreeSet::from(["cinder-salt".to_owned()]);
-    w.rt.state.handle(Event::Running { running: games(), ready: BTreeSet::new() });
+    w.rt.state.handle(Event::Running(seen("cinder-salt", Seen::Running)));
     assert!(is_open(&w.rt.state));
-    w.rt.state.handle(Event::Running { running: games(), ready: games() });
+    w.rt.state.handle(Event::Running(seen("cinder-salt", Seen::Ready)));
     assert!(!is_open(&w.rt.state));
     let pid = |_: &State| pid_of(r"S:\games\Cinder & Salt\Game.exe");
     w.until(|s| pid(s).is_some());
@@ -668,8 +668,7 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
     let start = |w: &mut Window, seconds: f64| {
         // Launched on the state alone: no game needs to run for this.
         w.rt.update(|s, _| {
-            s.launched.insert("kitefall".into());
-            s.track_activity(&BTreeSet::new());
+            s.starts("kitefall");
         });
         w.rt.frame_after_gap(seconds);
         w.rt.frame(1.0 / 60.0);
@@ -677,10 +676,8 @@ fn a_start_shows_its_progress_from_the_second_time_on() {
     start(&mut w, 10.0);
     assert!(w.rt.find("progress").is_none() && w.rt.find("stopwatch").is_some(), "nothing to go by yet");
     w.rt.update(|s, _| {
-        let kitefall = || BTreeSet::from(["kitefall".to_owned()]);
-        s.running = kitefall();
-        s.track_activity(&kitefall());
-        s.exited("kitefall".into(), Exit::Closed);
+        s.looked(&seen("kitefall", Seen::Ready));
+        s.exited("kitefall".into(), Exit::Closed, None);
     });
     let expected = w.rt.state.backend.as_ref().unwrap().expected_start("kitefall").unwrap();
     assert!((9.5..11.0).contains(&expected), "{expected}");
@@ -693,20 +690,15 @@ fn an_android_start_takes_longer_with_waydroid_in_it() {
     let mut w = Window::open();
     let s = &mut w.rt.state;
     scenes::android(s);
-    let slug = "kitefall".to_owned();
     let mut start = |waydroid: Option<Status>, seconds: f64| {
         s.waydroid = waydroid;
-        s.launched.insert(slug.clone());
-        s.track_activity(&BTreeSet::new());
-        let expected = s.activity[&slug].expected;
+        s.starts("kitefall");
+        let Phase::Starting(Start { expected, .. }) = s.phases["kitefall"] else { panic!("not starting") };
         // It's up by the time the game is there.
         s.waydroid = Some(Status::default());
         s.now += seconds;
-        s.running.insert(slug.clone());
-        s.track_activity(&BTreeSet::from([slug.clone()]));
-        s.running.clear();
-        s.exited(slug.clone(), Exit::Closed);
-        s.track_activity(&BTreeSet::new());
+        s.looked(&seen("kitefall", Seen::Ready));
+        s.exited("kitefall".into(), Exit::Closed, None);
         expected
     };
     assert_eq!(start(None, 17.0), None);
@@ -716,21 +708,46 @@ fn an_android_start_takes_longer_with_waydroid_in_it() {
 }
 
 #[test]
-fn closing_an_android_window_clears_the_launch_even_while_waydroid_runs() {
+fn an_android_game_without_its_window_can_be_stopped_but_not_started() {
     let mut w = Window::open();
     let s = &mut w.rt.state;
     scenes::android(s);
-    s.launched.insert("kitefall".into());
-    s.track_activity(&BTreeSet::new());
-    let open = BTreeSet::from(["kitefall".to_owned()]);
-    s.handle(Event::Running { running: open.clone(), ready: open });
-    assert!(s.is_running("kitefall") && s.activity["kitefall"].ready.is_some());
-    s.handle(Event::Running { running: BTreeSet::new(), ready: BTreeSet::new() });
-    assert!(s.waydroid.is_some() && !s.is_running("kitefall") && !s.activity.contains_key("kitefall"));
-    let reopened = BTreeSet::from(["kitefall".to_owned()]);
-    s.handle(Event::Running { running: reopened.clone(), ready: reopened });
-    s.exited("kitefall".into(), Exit::Closed);
+    s.starts("kitefall");
+    s.handle(Event::Running(seen("kitefall", Seen::Runner)));
+    assert!(s.is_starting("kitefall"), "it has no window yet");
+    s.handle(Event::Running(seen("kitefall", Seen::Ready)));
+    assert!(s.is_running("kitefall") && !s.is_starting("kitefall"));
+    // ALAS keeps the runner after the window closes.
+    s.handle(Event::Running(seen("kitefall", Seen::Runner)));
+    assert!(!s.is_running("kitefall") && s.is_active("kitefall"));
+    s.launch("kitefall");
+    assert!(s.notices[0].title.contains("still runs without a window"), "{}", s.notices[0].title);
+    assert_eq!(s.phases["kitefall"], Phase::Background, "nothing is started that would only fail");
+    s.handle(Event::Running(seen("kitefall", Seen::Ready)));
+    s.exited("kitefall".into(), Exit::Closed, Some(Seen::Ready));
     assert!(s.is_running("kitefall"), "the previous runner exited after the window reopened");
+    s.handle(Event::Running(BTreeMap::new()));
+    assert!(s.waydroid.is_some() && !s.is_active("kitefall"));
+}
+
+#[test]
+fn a_game_that_outlives_its_runner_still_runs() {
+    let (launcher, _, dir) = parts();
+    let script = dir.path().join("runner");
+    // Leaves the game to itself, as one that starts through a launcher of its own does.
+    let game = r#"WINEPREFIX=/fixtures/prefixes/$2 setsid bash -c "exec -a 'S:\\games\\Umbra Valley\\Game.exe' sleep 60" >/dev/null 2>&1 &"#;
+    std::fs::write(&script, format!("#!/usr/bin/env bash\n{game}\nsleep 1\n")).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let runner = Runner::new(script.into(), launcher.dirs.paths.clone(), dir.path().join("launch"));
+    let mut w = Window { rt: app(launcher, runner).headless_runtime((1180.0, 800.0), Env::new(true, 1.0)), _dir: dir };
+    w.until(|s| s.load == Load::Ready);
+    w.rt.update(|s, _| s.launch("umbra-valley"));
+    // The runner's end comes with a notice, since it was quick.
+    w.until(|s| !s.notices.is_empty());
+    assert!(w.rt.state.is_running("umbra-valley"));
+    let pid = pid_of(r"S:\games\Umbra Valley\Game.exe").unwrap();
+    std::process::Command::new("kill").arg(pid).status().unwrap();
+    w.until(|s| !s.is_active("umbra-valley"));
 }
 
 #[test]

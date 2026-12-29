@@ -162,6 +162,16 @@ pub enum Stage {
     Game,
 }
 
+/// What a look at everything that runs tells about a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// Only `hako run`, which looks after an Android game also while that has no window.
+    Runner,
+    Running,
+    /// Running, and there for the player to see.
+    Ready,
+}
+
 /// The `games` that run now, however they were started. `proc` is `/proc`.
 ///
 /// Launching marks every process of a game through the environment: `WINEPREFIX` is named after
@@ -185,6 +195,25 @@ pub fn running(games: &[Game], proc: &Path, windows: Option<&[String]>) -> BTree
     found
 }
 
+/// The Android games that a `hako run` looks after, with a window or without.
+pub fn looked_after(games: &[Game], proc: &Path) -> BTreeSet<String> {
+    let android: Vec<&Game> = games.iter().filter(|g| g.is_android()).collect();
+    if android.is_empty() {
+        return BTreeSet::new();
+    }
+    let pids = fs::read_dir(proc).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    let game = |pid| {
+        let args = waydroid::arguments(proc, pid);
+        android.iter().find(|g| runs(&args, g)).map(|g| g.slug.clone())
+    };
+    pids.filter_map(game).collect()
+}
+
+/// Whether it's `hako run <slug>`, or a script that stands in for it.
+fn runs(args: &[String], game: &Game) -> bool {
+    args.iter().skip(1).take(3).collect::<Vec<_>>().windows(2).any(|a| a[0] == "run" && *a[1] == game.slug)
+}
+
 fn processes(games: &[Game], proc: &Path, include_android: bool) -> Vec<(u32, String, Stage)> {
     let Ok(entries) = fs::read_dir(proc) else { return Vec::new() };
     let android: Vec<&Game> = games.iter().filter(|g| include_android && g.is_android()).collect();
@@ -193,9 +222,7 @@ fn processes(games: &[Game], proc: &Path, include_android: bool) -> Vec<(u32, St
         let pid = dir.file_name().to_str()?.parse().ok()?;
         if !android.is_empty() {
             let args = waydroid::arguments(proc, pid);
-            // `hako run <slug>`, or a script that stands in for it.
-            let runs = |g: &&&Game| args.iter().skip(1).take(3).collect::<Vec<_>>().windows(2).any(|a| a[0] == "run" && *a[1] == g.slug);
-            if let Some(game) = android.iter().find(runs) {
+            if let Some(game) = android.iter().find(|g| runs(&args, g)) {
                 let stage = if apps.contains(&game.android) { Stage::Game } else { Stage::Launcher };
                 return Some((pid, game.slug.clone(), stage));
             }
@@ -357,6 +384,7 @@ mod tests {
         assert!(running(&games, proc.path(), None).is_empty());
         process(10, &["/bin/hako", "run", "azur"]);
         assert_eq!(observe(&closed), (false, false), "runner and package still alive");
+        assert_eq!(looked_after(&games, proc.path()), ["azur".to_owned()].into());
         assert_eq!(observe(&open), (true, true));
         assert_eq!(observe(&[]), (false, false));
         assert_eq!(running(&games, proc.path(), None), [("azur".to_owned(), Stage::Game)].into());

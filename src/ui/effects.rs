@@ -10,7 +10,7 @@ use rune_fx::{
     Shape, rgb,
 };
 
-use super::{Activity, State};
+use super::{Phase, State};
 
 /// The slot under the cover, for the glow, and the one over it, for the rest.
 pub(super) const UNDER: u32 = 1;
@@ -30,14 +30,14 @@ const CALM_AFTER: f32 = 6.0;
 
 const GLOW: u32 = 0x34d399;
 
-/// An effect slot that fills its parent, for a game with this activity.
-pub(super) fn slot(mark: u32, activity: &Activity, seed: u32) -> El {
+/// An effect slot that fills its parent, for a game in this phase.
+pub(super) fn slot(mark: u32, phase: &Phase, seed: u32) -> El {
     let at = |time: Option<f64>| time.map_or(f32::NAN, |t| t as f32);
     effect(mark)
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .radius(super::view::RADIUS)
         .effect_bleed(REACH)
-        .effect_data([(seed % 4096) as f32, at(activity.started), at(activity.ready), 0.0])
+        .effect_data([(seed % 4096) as f32, at(phase.started()), at(phase.ready()), 0.0])
         .inert()
 }
 
