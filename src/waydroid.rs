@@ -251,6 +251,12 @@ impl Waydroid {
         }
     }
 
+    /// Waits while someone else restarts it, unless `gave_up` tells that they no longer do.
+    pub fn wait_for_restart(&self, gave_up: &dyn Fn() -> bool) -> Result<(), Stopped> {
+        self.wait(90, "Waydroid to stop", gave_up, || !self.is_up())?;
+        self.wait(180, "Waydroid to start again", gave_up, || self.is_up() && self.is_started())
+    }
+
     fn wait(&self, seconds: u32, what: &str, asked: &dyn Fn() -> bool, done: impl Fn() -> bool) -> Result<(), Stopped> {
         let began = Instant::now();
         loop {

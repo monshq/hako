@@ -400,10 +400,20 @@ impl Launcher {
         self.run_android(&game)
     }
 
-    /// Restarts Waydroid, with the game that runs in it if there is one.
+    /// Restarts Waydroid, with the game that runs in it if there is one, and waits until it's back.
     pub fn restart_waydroid(&self, games: &[Game]) -> Result<(), String> {
         if let Some(game) = games.iter().find(|g| g.is_android() && !self.runners(g).is_empty()) {
-            return self.mark(&game.slug, AGAIN);
+            // Whoever runs the game does it.
+            self.mark(&game.slug, AGAIN)?;
+            let restarted = self.waydroid.wait_for_restart(&|| self.runners(game).is_empty());
+            let mark = self.stop_mark(&game.slug);
+            if restarted.is_err() && fs::read_to_string(&mark).is_ok_and(|s| s == AGAIN) {
+                fs::remove_file(mark).ok(); // Nobody took it, and it shouldn't surprise anyone later.
+            }
+            return restarted.map_err(|why| match why {
+                Stopped::Asked => format!("{} ended before Waydroid was back", game.name),
+                Stopped::Failed(e) => e,
+            });
         }
         fs::create_dir_all(&self.dirs.data).map_err(|e| e.to_string())?;
         let log = File::create(self.dirs.data.join("waydroid.log")).map_err(|e| e.to_string())?;
@@ -660,6 +670,45 @@ mod tests {
         launcher.end_android(&game, true).unwrap();
         assert!(!alas.doing().plays() && !launcher.waydroid.is_up());
         assert!(launcher.run_in_prefix("azur", &["winecfg".into()]).is_err());
+    }
+
+    /// Stands in for the `hako run` of an Android game, doing `work` once it's asked to restart.
+    fn runner(s: &Setup, slug: &str, work: &str) -> std::process::Child {
+        let (dir, mark) = (s.dir.path().display(), s.launcher.stop_mark(slug));
+        let script = s.dir.path().join("runner");
+        fs::write(&script, format!("cd '{dir}'; until [ -e '{}' ]; do sleep 0.02; done; {work}\n", mark.display())).unwrap();
+        let child = Command::new("bash").arg(script).args(["run", slug]).spawn().unwrap();
+        let (game, start) = (s.launcher.game(slug).unwrap(), Instant::now());
+        while s.launcher.runners(&game).is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child
+    }
+
+    #[test]
+    fn restarting_waydroid_under_a_game_takes_until_its_back() {
+        let s = Setup::new();
+        let game = s.game("restarted", "NAME=Azur\nANDROID=com.example.Azur");
+        let up = || Command::new(s.dir.path().join("waydroid")).args(["session", "start"]).status().unwrap();
+        up();
+        let work = format!("rm '{}'; sleep 0.2; ./waydroid session stop; sleep 0.3; ./waydroid session start; touch back; sleep 20", s.launcher.stop_mark("restarted").display());
+        let mut child = runner(&s, "restarted", &work);
+        let restarted = s.launcher.restart_waydroid(std::slice::from_ref(&game));
+        let back = s.launcher.waydroid.is_up();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!((restarted, back), (Ok(()), true));
+        let calls = waydroid::testing::calls(s.dir.path());
+        assert_eq!(calls, ["waydroid session start", "waydroid session stop", "waydroid session start"], "once");
+
+        // One that ends instead leaves nothing behind.
+        let mut child = runner(&s, "restarted", "exit");
+        let waiting = std::thread::spawn(move || child.wait());
+        let ended = s.launcher.restart_waydroid(&[game]).unwrap_err();
+        waiting.join().unwrap().unwrap();
+        assert!(ended.contains("Azur ended"), "{ended}");
+        assert!(!s.launcher.stop_mark("restarted").exists());
     }
 
     type Moves = Arc<Mutex<Vec<(u64, String, bool)>>>;
