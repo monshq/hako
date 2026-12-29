@@ -408,6 +408,32 @@ fn a_picked_folder_waits_for_the_dialog_that_came_up_meanwhile() {
 }
 
 #[test]
+fn searches_wait_for_each_other() {
+    let mut w = Window::open();
+    let games = w._dir.path().join("games");
+    let place = |name: &str| {
+        std::fs::create_dir_all(games.join(name)).unwrap();
+        std::fs::write(games.join(name).join("new.exe"), "").unwrap();
+        vec![backend::Place::Game(games.join(name), "Puzzle".into())]
+    };
+    let (first, second) = (place("Brand New"), place("Newer Still"));
+    w.rt.update(|s, _| {
+        s.look(first.clone(), false);
+        s.look(second.clone(), false);
+        s.look(second, false);
+        s.look(first, false);
+        assert_eq!(s.searches.len(), 2, "the same one isn't done twice");
+    });
+    for name in ["Brand New", "Newer Still"] {
+        w.until(|s| s.panel.is_some());
+        let Some(Panel::Review(review)) = &w.rt.state.panel else { panic!("nothing to look over") };
+        assert_eq!(review.summary(), [(name, "Puzzle", true)]);
+        w.key(Key::Escape);
+    }
+    assert!(w.rt.state.searches.is_empty() && w.rt.state.jobs.is_empty() && w.rt.state.waiting.is_empty());
+}
+
+#[test]
 fn notices_can_be_closed_above_an_open_dialog() {
     let mut w = Window::open();
     w.rt.update(|s, _| {

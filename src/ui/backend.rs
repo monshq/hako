@@ -80,6 +80,7 @@ struct Measured {
 }
 
 /// Where to look for new games.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Place {
     /// A folder full of them.
     Games(GameFolder),

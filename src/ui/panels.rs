@@ -280,9 +280,25 @@ impl State {
         }
     }
 
-    fn look(&mut self, places: Vec<Place>, ask: bool) {
+    /// Looks for new games, after the searches that were asked for before. The same one again
+    /// wouldn't find anything else.
+    pub(super) fn look(&mut self, places: Vec<Place>, ask: bool) {
+        let search = (places, ask);
+        if self.searches.contains(&search) {
+            return;
+        }
+        self.searches.push_back(search);
+        if self.searches.len() == 1 {
+            self.search_next();
+        }
+    }
+
+    /// Starts on the first of the searches.
+    fn search_next(&mut self) {
+        let Some((places, ask)) = self.searches.front().cloned() else { return };
         self.dismiss(LOOKING);
-        if let Some(backend) = &self.backend && self.jobs.insert(LOOKING.to_owned()) {
+        if let Some(backend) = &self.backend {
+            self.jobs.insert(LOOKING.to_owned());
             backend.find(places, ask);
         }
     }
@@ -317,6 +333,8 @@ impl State {
     /// What the search for new games brought.
     pub(super) fn found(&mut self, games: Vec<Proposal>, without: &[String], trouble: Option<String>) {
         self.jobs.remove(LOOKING);
+        self.searches.pop_front();
+        self.search_next(); // Before the news, which starting would take away.
         if games.is_empty() {
             return match without {
                 [] => self.tell(LOOKING, "No new games".into()),

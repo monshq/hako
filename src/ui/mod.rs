@@ -33,7 +33,7 @@ use crate::proton::Step;
 use crate::settings::{Agent, Settings, Sort};
 use crate::startup;
 use crate::waydroid::Status;
-use backend::{Backend, Event};
+use backend::{Backend, Event, Place};
 use panels::Panel;
 use phase::{Phase, Start};
 pub use popup::run as run_launcher;
@@ -100,6 +100,8 @@ pub struct State {
     jobs: BTreeSet<String>,
     /// Changes to configs, by slug: made one after the other, the first one now.
     changes: VecDeque<(String, Change)>,
+    /// Searches for new games, and whether the LLM checks what they find: the first one runs.
+    searches: VecDeque<(Vec<Place>, bool)>,
     log_text: AnsiLog,
     /// The next change takes effect without moving anything.
     snap: bool,
@@ -210,6 +212,7 @@ impl State {
             alas: HashMap::new(),
             jobs: BTreeSet::new(),
             changes: VecDeque::new(),
+            searches: VecDeque::new(),
             log_text: AnsiLog::new(),
             snap: false,
             frozen: false,
