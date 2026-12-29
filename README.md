@@ -79,10 +79,12 @@ the page of [AzurLaneAutoScript](https://github.com/LmeSzinc/AzurLaneAutoScript)
 playing starts with the button there, and all of it stops with the game. Its instance has to be the one
 called `alas`. What it plays doesn't count as playtime.
 
-With `HEMOLANE=`, that page is [Hemolane](https://github.com/monshq/hemolane) instead, which has to be
-built in that folder. It doesn't start while ALAS's own page still runs, since both could play at once.
+With `HEMOLANE=`, the window of [Hemolane](https://github.com/monshq/hemolane) opens instead, which has
+to be built in that folder with `just build`. It doesn't start while ALAS's own page still runs, since
+both could play at once.
 
-On niri, closing the window of either page ends ALAS, along with what it plays. The game stays open.
+Closing Hemolane's window ends ALAS, along with what it plays, and so does closing its own page on
+niri. The game stays open.
 
 A paused Waydroid is restarted before that: Android doesn't always survive waking up.
 

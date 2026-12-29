@@ -4,8 +4,8 @@
 //! It has no interface for other programs: playing starts with a button on the page, which stops it
 //! by killing the process that plays. What it's doing is in its log.
 //!
-//! Hemolane can stand in for that page. It starts a process of its own to play, which writes the
-//! same log, and stops it when asked over HTTP.
+//! Hemolane can stand in for that page. It's a window of its own, and ends with it. It starts a
+//! process to play, which writes the same log, and stops it when asked over HTTP.
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -81,7 +81,7 @@ impl Doing {
 pub struct Alas {
     /// Its folder, with `gui.py` and `.venv`.
     dir: PathBuf,
-    /// The folder of Hemolane, if that's the page to show.
+    /// The folder of Hemolane, if that's to be shown instead of its page.
     hemolane: Option<PathBuf>,
     proc: PathBuf,
 }
@@ -114,8 +114,8 @@ impl Alas {
         let dir = fs::canonicalize(&self.dir).ok()?;
         let ours = |pid: u32, args: &[String]| {
             let is = |arg: &str, path: &Path| fs::canonicalize(self.proc.join(format!("{pid}/cwd")).join(arg)).is_ok_and(|p| p == path);
-            // A script has its interpreter before it.
-            args.iter().take(2).any(|a| is(a, &program)) && option(args, "--alas").is_some_and(|a| is(a, &dir))
+            // A script has its interpreter before it. Started by hand it may find ALAS by itself.
+            args.iter().take(2).any(|a| is(a, &program)) && option(args, "--alas").is_none_or(|a| is(a, &dir))
         };
         self.matching(ours).into_iter().next()
     }
@@ -177,7 +177,8 @@ impl Alas {
         config.lines().find_map(|l| l.trim().strip_prefix("WebuiPort:")?.trim().parse().ok()).unwrap_or(PORT)
     }
 
-    /// Starts its page, if it isn't there. Playing starts with a button on it.
+    /// Starts its page, if it isn't there, or Hemolane with its window. Playing starts with a
+    /// button on it.
     pub fn serve(&self) -> Result<(), String> {
         let own = !self.own().is_empty();
         if self.hemolane.is_some() && own {
@@ -251,6 +252,9 @@ impl Alas {
     pub fn open(&self) -> Result<(), String> {
         let desktop = desktop::current();
         let desktop = desktop.as_deref();
+        if self.hemolane.is_some() {
+            return self.open_hemolane(desktop);
+        }
         await_quit(desktop, &watch_file())?;
         self.serve()?;
         match desktop.and_then(|d| Some((d, page(d)??))) {
@@ -262,8 +266,19 @@ impl Alas {
         }
         // Apart from this process, which may end before the window does.
         let mut command = Command::new("setsid");
-        command.arg("-f").arg(own_program()).arg("alas-window").arg(&self.dir).arg(self.hemolane.as_deref().unwrap_or(Path::new("")));
+        command.arg("-f").arg(own_program()).arg("alas-window").arg(&self.dir);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map(drop).map_err(|e| format!("setsid: {e}"))
+    }
+
+    /// Goes to its window, or starts it. Closing it ends all of it.
+    fn open_hemolane(&self, desktop: Option<&dyn Desktop>) -> Result<(), String> {
+        // Without a window it has just started, or is about to end.
+        await_window(desktop, || self.panel().is_some())?;
+        match desktop.and_then(|d| Some((d, page(d)??))) {
+            Some((desktop, window)) => drop(desktop.focus_window(window)),
+            None => self.serve()?,
+        }
+        Ok(())
     }
 
     /// Stays until the window of its page is closed, and ends all of it then.
@@ -324,7 +339,7 @@ impl Alas {
     }
 }
 
-/// The window of its page, if there's one, or `None` if the desktop doesn't answer.
+/// Its window, if there's one, or `None` if the desktop doesn't answer.
 fn page(desktop: &dyn Desktop) -> Option<Option<u64>> {
     Some(desktop.windows()?.iter().find(|w| is_window(&w.app_id)).map(|w| w.id))
 }
@@ -341,10 +356,15 @@ fn lock_file(path: &Path) -> Result<fs::File, String> {
 /// Without a window, but with someone who waited for it to close, ALAS is about to end. Starting
 /// it again has to wait for that.
 fn await_quit(desktop: Option<&dyn Desktop>, lock: &Path) -> Result<(), String> {
-    let Some(desktop) = desktop else { return Ok(()) };
     let lock = lock_file(lock)?;
+    await_window(desktop, || lock.try_lock().is_err())
+}
+
+/// Waits while it's `busy` without a window, as it is when it starts and when it ends.
+fn await_window(desktop: Option<&dyn Desktop>, busy: impl Fn() -> bool) -> Result<(), String> {
+    let Some(desktop) = desktop else { return Ok(()) };
     let began = Instant::now();
-    while page(desktop) == Some(None) && lock.try_lock().is_err() {
+    while page(desktop) == Some(None) && busy() {
         if began.elapsed() > QUITS {
             return Err("it's still opening or closing".into());
         }
@@ -353,14 +373,14 @@ fn await_quit(desktop: Option<&dyn Desktop>, lock: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Whether a window shows its page, as browsers name those of a single page.
+/// Whether a window shows its page, as browsers name those of a single page, or is Hemolane.
 pub fn is_window(app_id: &str) -> bool {
-    app_id.contains("127.0.0.1")
+    app_id.contains("127.0.0.1") || app_id == "hemolane"
 }
 
 /// Hemolane's program, where its README has it built.
 fn program(hemolane: &Path) -> PathBuf {
-    hemolane.join("build/hemolane")
+    hemolane.join("build/hemolane-window")
 }
 
 /// The value of `--name value` or `--name=value`.
@@ -553,26 +573,54 @@ mod tests {
     #[test]
     fn it_ends_with_the_window_of_its_page() {
         let dir = tempfile::tempdir().unwrap();
-        for alas in [fake(&dir.path().join("own")), fake_hemolane(&dir.path().join("hemolane"))] {
-            let (lock, windows, pause) = (dir.path().join("lock"), Windows(AtomicU64::new(0)), Duration::from_millis(10));
-            alas.serve().unwrap();
-            play(&alas);
-            std::thread::scope(|scope| {
-                let watch = scope.spawn(|| alas.end_with(&windows, &lock, pause));
-                wait(|| lock_file(&lock).unwrap().try_lock().is_err());
-                assert!(alas.doing().plays(), "its window is still to come");
-                windows.0.store(5, Ordering::SeqCst);
-                std::thread::sleep(pause * 20);
-                assert!(alas.doing().plays() && !watch.is_finished());
-                assert_eq!(alas.end_with(&windows, &lock, pause), Ok(()), "one is enough");
-                assert_eq!(await_quit(Some(&windows), &lock), Ok(()), "nothing to wait for while it's open");
-                assert!(alas.doing().plays());
-                windows.0.store(0, Ordering::SeqCst);
-                await_quit(Some(&windows), &lock).unwrap();
-                assert!(alas.pids().is_empty(), "gone before it may start again");
-                assert_eq!(watch.join().unwrap(), Ok(()));
-            });
-        }
+        let alas = fake(dir.path());
+        let (lock, windows, pause) = (dir.path().join("lock"), Windows(AtomicU64::new(0)), Duration::from_millis(10));
+        alas.serve().unwrap();
+        play(&alas);
+        std::thread::scope(|scope| {
+            let watch = scope.spawn(|| alas.end_with(&windows, &lock, pause));
+            wait(|| lock_file(&lock).unwrap().try_lock().is_err());
+            assert!(alas.doing().plays(), "its window is still to come");
+            windows.0.store(5, Ordering::SeqCst);
+            std::thread::sleep(pause * 20);
+            assert!(alas.doing().plays() && !watch.is_finished());
+            assert_eq!(alas.end_with(&windows, &lock, pause), Ok(()), "one is enough");
+            assert_eq!(await_quit(Some(&windows), &lock), Ok(()), "nothing to wait for while it's open");
+            assert!(alas.doing().plays());
+            windows.0.store(0, Ordering::SeqCst);
+            await_quit(Some(&windows), &lock).unwrap();
+            assert!(alas.pids().is_empty(), "gone before it may start again");
+            assert_eq!(watch.join().unwrap(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn hemolane_opens_once_and_not_while_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let alas = fake_hemolane(dir.path());
+        let windows = Windows(AtomicU64::new(0));
+        alas.open_hemolane(Some(&windows)).unwrap();
+        wait(|| alas.panel().is_some());
+        let first = alas.panel();
+        std::thread::scope(|scope| {
+            let again = scope.spawn(|| alas.open_hemolane(Some(&windows)));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!again.is_finished(), "its window is still to come");
+            windows.0.store(5, Ordering::SeqCst);
+            assert_eq!(again.join().unwrap(), Ok(()));
+            assert_eq!(alas.panel(), first);
+            // Closed, it takes a moment to end, and only then starts again.
+            windows.0.store(0, Ordering::SeqCst);
+            let again = scope.spawn(|| alas.open_hemolane(Some(&windows)));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!again.is_finished());
+            alas.quit().unwrap();
+            assert_eq!(again.join().unwrap(), Ok(()));
+        });
+        wait(|| alas.panel().is_some());
+        assert_ne!(alas.panel(), first);
+        alas.quit().unwrap();
+        assert!(is_window("hemolane") && is_window("chrome-127.0.0.1__-Default") && !is_window("hemolane.example"));
     }
 
     #[test]
@@ -597,7 +645,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         // Started by hand, from its own folder.
-        let mut command = Command::new("build/hemolane");
+        let mut command = Command::new("build/hemolane-window");
         command.args(["--alas=../alas", "--port", &port.to_string()]).current_dir(alas.hemolane.as_ref().unwrap());
         let mut panel = command.spawn().unwrap();
         wait(|| alas.panel().is_some());

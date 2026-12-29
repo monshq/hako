@@ -66,7 +66,7 @@ pub fn run(args: &[String]) -> Option<Result<i32, String>> {
         ("launcher", [hidden]) if hidden == "--hidden" => done(crate::ui::run_launcher(true)),
         ("run", [slug, extra @ ..]) => launcher().run(slug, extra),
         // Started along with the page of ALAS, not by hand.
-        ("alas-window", [dir, hemolane]) => done(Alas::new(dir, hemolane).end_with_window()),
+        ("alas-window", [dir]) => done(Alas::new(dir, "").end_with_window()),
         ("stop" | "kill", [slug]) => done(launcher().stop(slug)),
         ("restart", [slug]) => launcher().restart(slug),
         ("list", []) => done(list()),
