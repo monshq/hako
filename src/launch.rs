@@ -20,7 +20,7 @@ use crate::desktop::{self, Desktop};
 use crate::library::{self, Game};
 use crate::playtime::{Recorder, Records};
 use crate::process;
-use crate::settings::{Dirs, Settings};
+use crate::settings::{Dirs, Settings, write_whole};
 use crate::waydroid::{self, Stopped, Waydroid};
 
 /// What a game ended by [`stop`] exits with, as if by Ctrl+C: not a failure.
@@ -230,7 +230,7 @@ impl Launcher {
         if pids.is_empty() {
             return Err(format!("{} isn't running", game.name));
         }
-        self.mark(slug, "")?;
+        self.ask_to_stop(slug)?;
         let ended = self.end(&game, &pids);
         if ended.is_err() {
             // It still runs, and could crash later.
@@ -280,8 +280,7 @@ impl Launcher {
                 Ok(()) => break Ok(0),
                 Err(Stopped::Failed(e)) => break Err(e),
                 Err(Stopped::Asked) => {
-                    let again = fs::read_to_string(&mark).is_ok_and(|s| s == AGAIN);
-                    fs::remove_file(&mark).ok();
+                    let again = take_mark(&mark);
                     let ended = self.end_android(game, again);
                     match (ended, again) {
                         (Err(e), _) => break Err(e),
@@ -300,6 +299,9 @@ impl Launcher {
     /// Opens the game with the page of its ALAS, and stays until both are done.
     fn android_session(&self, game: &Game, mut log: &File, mark: &Path, recorder: &mut Option<Recorder>, show: fn(Alas, File)) -> Result<(), Stopped> {
         let asked = || mark.exists();
+        if asked() {
+            return Err(Stopped::Asked); // While Waydroid stopped, to start again with the game.
+        }
         let desktop = desktop::current();
         let windows = || desktop.as_ref().and_then(|d| d.windows()).unwrap_or_default();
         let has_window = || match desktop.as_ref().and_then(|d| d.windows()) {
@@ -367,15 +369,31 @@ impl Launcher {
         pids.into_iter().filter(|pid| *pid != std::process::id()).collect()
     }
 
-    fn mark(&self, slug: &str, what: &str) -> Result<(), String> {
-        fs::create_dir_all(&self.dirs.data).and_then(|()| fs::write(self.stop_mark(slug), what)).map_err(|e| e.to_string())
+    /// Takes the place of being asked to restart: whoever stops a game wants it gone.
+    fn ask_to_stop(&self, slug: &str) -> Result<(), String> {
+        let mark = self.stop_mark(slug);
+        fs::create_dir_all(&self.dirs.data).and_then(|()| write_whole(&mark, b"")).map_err(|e| e.to_string())
+    }
+
+    /// Does nothing if the game was asked to stop or restart already.
+    fn ask_to_restart(&self, slug: &str) -> Result<(), String> {
+        let mark = self.stop_mark(slug);
+        let new = mark.with_extension(format!("{}-again", std::process::id()));
+        fs::create_dir_all(&self.dirs.data).and_then(|()| fs::write(&new, AGAIN)).map_err(|e| e.to_string())?;
+        // Unlike a rename, this replaces nothing, and whoever looks for the mark finds it whole.
+        let linked = fs::hard_link(&new, &mark);
+        fs::remove_file(new).ok();
+        match linked {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e.to_string()),
+            _ => Ok(()),
+        }
     }
 
     fn stop_android(&self, game: &Game) -> Result<(), String> {
         if self.runners(game).is_empty() {
             return self.end_android(game, false);
         }
-        self.mark(&game.slug, "")?;
+        self.ask_to_stop(&game.slug)?;
         let began = Instant::now();
         while !self.runners(game).is_empty() {
             if began.elapsed() > Duration::from_secs(90) {
@@ -394,7 +412,7 @@ impl Launcher {
             return Err(format!("{} isn't an Android game", game.name));
         }
         if !self.runners(&game).is_empty() {
-            return self.mark(slug, AGAIN).map(|()| 0);
+            return self.ask_to_restart(slug).map(|()| 0);
         }
         self.end_android(&game, true)?;
         self.run_android(&game)
@@ -404,7 +422,7 @@ impl Launcher {
     pub fn restart_waydroid(&self, games: &[Game]) -> Result<(), String> {
         if let Some(game) = games.iter().find(|g| g.is_android() && !self.runners(g).is_empty()) {
             // Whoever runs the game does it.
-            self.mark(&game.slug, AGAIN)?;
+            self.ask_to_restart(&game.slug)?;
             let restarted = self.waydroid.wait_for_restart(&|| self.runners(game).is_empty());
             let mark = self.stop_mark(&game.slug);
             if restarted.is_err() && fs::read_to_string(&mark).is_ok_and(|s| s == AGAIN) {
@@ -427,6 +445,18 @@ impl Launcher {
         }
         self.waydroid.stop()
     }
+}
+
+/// Takes the mark away, and tells whether it asks to start again. It's moved before it's read, so
+/// that a stop that comes meanwhile leaves a mark of its own, for the next look.
+fn take_mark(mark: &Path) -> bool {
+    let taken = mark.with_extension("taken");
+    if fs::rename(mark, &taken).is_err() {
+        return false;
+    }
+    let again = fs::read_to_string(&taken).is_ok_and(|s| s == AGAIN);
+    fs::remove_file(taken).ok();
+    again
 }
 
 /// Opens the page of ALAS once it's there, which takes a while.
@@ -664,12 +694,35 @@ mod tests {
             let session = scope.spawn(|| launcher.android_session(&game, &log, &mark, &mut None, |_, _| ()));
             crate::alas::testing::play(&alas);
             assert!(launcher.waydroid.has_process("com.example.Azur") && !session.is_finished());
-            launcher.mark("azur", "").unwrap();
+            launcher.ask_to_stop("azur").unwrap();
             assert_eq!(session.join().unwrap(), Err(Stopped::Asked));
         });
         launcher.end_android(&game, true).unwrap();
         assert!(!alas.doing().plays() && !launcher.waydroid.is_up());
         assert!(launcher.run_in_prefix("azur", &["winecfg".into()]).is_err());
+    }
+
+    #[test]
+    fn a_stop_wins_over_a_restart_whichever_comes_first() {
+        let s = Setup::new();
+        let (launcher, mark) = (&s.launcher, s.launcher.stop_mark("azur"));
+        launcher.ask_to_restart("azur").unwrap();
+        launcher.ask_to_restart("azur").unwrap();
+        assert!(take_mark(&mark) && !mark.exists());
+        launcher.ask_to_restart("azur").unwrap();
+        launcher.ask_to_stop("azur").unwrap();
+        assert!(!take_mark(&mark));
+        launcher.ask_to_stop("azur").unwrap();
+        launcher.ask_to_restart("azur").unwrap();
+        assert!(!take_mark(&mark));
+        assert_eq!(fs::read_dir(&launcher.dirs.data).unwrap().count(), 0, "nothing is left behind");
+
+        // One that comes while the game restarts keeps Waydroid from starting for nothing.
+        let game = s.game("azur", "ANDROID=com.example.Azur");
+        launcher.ask_to_stop("azur").unwrap();
+        let log = File::create(s.dir.path().join("log")).unwrap();
+        assert_eq!(launcher.android_session(&game, &log, &mark, &mut None, |_, _| ()), Err(Stopped::Asked));
+        assert!(waydroid::testing::calls(s.dir.path()).is_empty());
     }
 
     /// Stands in for the `hako run` of an Android game, doing `work` once it's asked to restart.
