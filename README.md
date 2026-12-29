@@ -1,4 +1,4 @@
-<img src="assets/hako.svg" alt="" width="96" align="right">
+<img src="assets/icon.svg" alt="" width="96" align="right">
 
 # hako
 

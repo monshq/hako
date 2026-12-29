@@ -15,7 +15,7 @@ build:
 # Install the release version, with its .desktop file and icon
 install: build
     install -Dm755 target/release/hako "{{ bin }}"
-    install -Dm644 assets/hako.svg "{{ icon }}"
+    install -Dm644 assets/icon.svg "{{ icon }}"
     install -Dm644 assets/hako.desktop "{{ entry }}"
     @# The full path, since a desktop session's PATH often lacks ~/.local/bin.
     sed -i 's|^Exec=.*|Exec="{{ bin }}"|' "{{ entry }}"
