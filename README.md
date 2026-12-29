@@ -1,3 +1,5 @@
+<img src="assets/hako.svg" alt="" width="96" align="right">
+
 # hako
 
 *Hako* (箱) is Japanese for “box”, which is where games used to come in.
