@@ -34,7 +34,7 @@ use crate::settings::{Agent, Settings, Sort};
 use crate::startup;
 use crate::waydroid::Status;
 use backend::{Backend, Event};
-use panels::{Panel, Review};
+use panels::Panel;
 use phase::{Phase, Start};
 pub use popup::run as run_launcher;
 use popup::Popup;
@@ -78,8 +78,9 @@ pub struct State {
     /// When to move the bars and stopwatches of starting games on.
     progress_due: f64,
     panel: Option<Panel>,
-    /// New games to look over, once no other dialog is in the way.
-    found: Option<Review>,
+    /// Dialogs that nobody opened just now, such as for new games that were found. Each comes up
+    /// once no other is in the way.
+    waiting: VecDeque<Panel>,
     settings: Settings,
     /// What each LLM program offers.
     models: BTreeMap<Agent, Models>,
@@ -197,7 +198,7 @@ impl State {
             log_due: 0.0,
             progress_due: 0.0,
             panel: None,
-            found: None,
+            waiting: VecDeque::new(),
             settings: Settings::default(),
             models: BTreeMap::new(),
             proton: ProtonUpdate::default(),
@@ -702,7 +703,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     while let Some(event) = s.backend.as_ref().and_then(Backend::next_event) {
         changed |= s.handle(event);
     }
-    changed |= s.offer_found();
+    changed |= s.offer_waiting();
     let snap = std::mem::take(&mut s.snap);
     changed |= s.update_backdrop(tx);
     changed |= s.clear_old_news(tx);

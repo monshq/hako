@@ -121,7 +121,7 @@ pub(super) const SCENES: &[Scene] = &[
             game("Level Editor", "", "a tool, not a game"),
         ];
         s.found(games, &[], Some("opencode isn't installed".into()));
-        s.offer_found();
+        s.offer_waiting();
     }),
     ("adding", |s| {
         load(s);

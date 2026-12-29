@@ -287,10 +287,12 @@ impl State {
         }
     }
 
-    /// Asks what to do with a folder someone picked.
+    /// Asks what to do with a folder someone picked. Other dialogs may have come up since they
+    /// began to look for it.
     pub(super) fn ask_about(&mut self, path: PathBuf, many: bool) {
         let ask = self.settings.llm.is_some();
-        self.panel = Some(Panel::Adding(Adding { path, many, category: TextEdit::new(""), ask }));
+        self.waiting.push_back(Panel::Adding(Adding { path, many, category: TextEdit::new(""), ask }));
+        self.offer_waiting();
     }
 
     fn look_everywhere(&mut self) {
@@ -328,7 +330,7 @@ impl State {
             category: TextEdit::new(game.category.as_str()),
             game,
         };
-        self.found = Some(Review { games: games.into_iter().map(row).collect(), trouble });
+        self.waiting.push_back(Panel::Review(Review { games: games.into_iter().map(row).collect(), trouble }));
     }
 
     fn update_proton(&mut self) {
@@ -350,15 +352,15 @@ impl State {
         self.proton = ProtonUpdate::Done(result);
     }
 
-    /// Shows new games, in place of the settings if those are open. Anything else is finished
-    /// first. Returns whether it did.
-    pub(super) fn offer_found(&mut self) -> bool {
+    /// Shows the next dialog that waits, in place of the settings if those are open. Anything else
+    /// is finished first. Returns whether it did.
+    pub(super) fn offer_waiting(&mut self) -> bool {
         let busy = !matches!(self.panel, None | Some(Panel::Settings(_)));
-        if self.found.is_none() || busy || self.log.is_some() || self.menu.is_some() {
+        if self.waiting.is_empty() || busy || self.log.is_some() || self.menu.is_some() {
             return false;
         }
-        self.panel = self.found.take().map(Panel::Review);
-        self.panel.is_some()
+        self.panel = self.waiting.pop_front();
+        true
     }
 
     fn add_reviewed(&mut self) {

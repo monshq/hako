@@ -381,6 +381,33 @@ fn new_games_come_up_in_place_of_the_settings_but_interrupt_nothing_else() {
 }
 
 #[test]
+fn a_picked_folder_waits_for_the_dialog_that_came_up_meanwhile() {
+    let mut w = Window::open();
+    let found = |name: &str| {
+        let game = crate::add::Proposal { name: name.into(), ..Default::default() };
+        Event::Found { games: vec![game], without: vec![], trouble: None }
+    };
+    let shown = |w: &Window| match &w.rt.state.panel {
+        Some(Panel::Review(review)) => review.summary()[0].0.to_owned(),
+        Some(Panel::Adding(_)) => "a folder".to_owned(),
+        _ => "nothing".to_owned(),
+    };
+    w.rt.update(|s, _| {
+        s.handle(found("First"));
+    });
+    w.until(|s| s.panel.is_some());
+    w.rt.update(|s, _| {
+        s.ask_about("/games".into(), true);
+        s.handle(found("Second"));
+    });
+    for next in ["First", "a folder", "Second", "nothing"] {
+        w.rt.frame(1.0 / 60.0);
+        assert_eq!(shown(&w), next);
+        w.key(Key::Escape);
+    }
+}
+
+#[test]
 fn notices_can_be_closed_above_an_open_dialog() {
     let mut w = Window::open();
     w.rt.update(|s, _| {
